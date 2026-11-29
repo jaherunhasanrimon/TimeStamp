@@ -5,6 +5,7 @@ import AppKit
 public struct FloatingMiniTimerView: View {
     @Environment(PersistenceStore.self) private var store
     @Environment(TimerManager.self) private var timerManager
+    @Environment(PomodoroManager.self) private var pomodoroManager
 
     @AppStorage("miniTimerAlwaysOnTop") private var alwaysOnTop: Bool = true
     @State private var draftDescription: String = ""
@@ -44,9 +45,17 @@ public struct FloatingMiniTimerView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(timerManager.compactFormattedDuration)
+                Text(PomodoroSessionCoordinator.topBarDisplayText(
+                    timerManager: timerManager,
+                    pomodoro: pomodoroManager,
+                    compact: true
+                ))
                     .font(.system(size: 15, weight: .bold, design: .monospaced))
-                    .foregroundStyle(timerManager.isPaused ? .secondary : AppColors.togglMagenta)
+                    .foregroundStyle(
+                        pomodoroManager.isFocusSessionActive
+                        ? (pomodoroManager.isPaused ? .secondary : AppColors.togglMagenta)
+                        : (timerManager.isPaused ? .secondary : AppColors.togglMagenta)
+                    )
 
                 Button {
                     if timerManager.isPaused {

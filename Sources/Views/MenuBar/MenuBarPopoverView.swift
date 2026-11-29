@@ -13,11 +13,11 @@ public struct MenuBarPopoverView: View {
     public init() {}
 
     private var currentDurationText: String {
-        if timerManager.activeEntry != nil {
-            return timerManager.formattedDuration
-        } else {
-            return "00:00:00"
-        }
+        PomodoroSessionCoordinator.topBarDisplayText(
+            timerManager: timerManager,
+            pomodoro: pomodoroManager,
+            compact: false
+        )
     }
 
     public var body: some View {
@@ -36,19 +36,27 @@ public struct MenuBarPopoverView: View {
 
                 Spacer()
 
-                // Large Monospaced Ticker (D-04, D-06)
+                // Large Monospaced Ticker (D-04, D-06; reflects Pomodoro countdown during focus)
                 Text(currentDurationText)
                     .font(Font.system(size: 20, weight: .bold, design: .default).monospacedDigit())
-                    .foregroundStyle(timerManager.isPaused ? Color.orange : (timerManager.isRunning ? .primary : .secondary))
+                    .foregroundStyle(
+                        pomodoroManager.isFocusSessionActive
+                        ? (pomodoroManager.isPaused ? Color.orange : AppColors.togglMagenta)
+                        : (timerManager.isPaused ? Color.orange : (timerManager.isRunning ? .primary : .secondary))
+                    )
             }
 
-            if pomodoroManager.isRunning {
-                HStack {
+            if pomodoroManager.isRunning || pomodoroManager.isPaused {
+                HStack(spacing: 6) {
                     HStack(spacing: 6) {
                         Text("🍅")
                         Text("\(pomodoroManager.sessionType.rawValue): \(pomodoroManager.formattedRemainingTime)")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(pomodoroManager.sessionType == .work ? AppColors.togglMagenta : AppColors.success)
+                            .foregroundStyle(
+                                pomodoroManager.isPaused
+                                ? Color.orange
+                                : (pomodoroManager.sessionType == .work ? AppColors.togglMagenta : AppColors.success)
+                            )
                     }
 
                     Spacer()
@@ -69,6 +77,20 @@ public struct MenuBarPopoverView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                     }
                     .buttonStyle(.plain)
+
+                    Button(action: {
+                        pomodoroManager.stop()
+                    }) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(AppColors.destructive)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(AppColors.destructive.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stop Pomodoro session")
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)

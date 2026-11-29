@@ -82,8 +82,8 @@ public struct ActiveTimerBar: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help(pomodoroManager.isRunning
-                      ? "Pomodoro: \(pomodoroManager.formattedRemainingTime) (\(pomodoroManager.sessionType.rawValue))"
+                .help(pomodoroManager.isRunning || pomodoroManager.isPaused
+                      ? "Pomodoro: \(pomodoroManager.formattedRemainingTime) (\(pomodoroManager.isPaused ? "Paused" : pomodoroManager.sessionType.rawValue))"
                       : "Pomodoro Focus Timer")
                 .popover(isPresented: $isPomodoroPopoverPresented, arrowEdge: .bottom) {
                     PomodoroPopoverView(onDismiss: {
@@ -155,10 +155,19 @@ public struct ActiveTimerBar: View {
                         }
                     }
                 } else {
-                    // Compact H:MM:SS Ticker matching Toggl Track macOS (0:00:00)
-                    Text(timerManager.compactFormattedDuration)
-                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(timerManager.isRunning ? Color.primary : .secondary)
+                    // Compact H:MM:SS Ticker (or synchronized Pomodoro focus MM:SS countdown)
+                    let isPomodoroFocus = pomodoroManager.isFocusSessionActive
+                    Text(PomodoroSessionCoordinator.topBarDisplayText(
+                        timerManager: timerManager,
+                        pomodoro: pomodoroManager,
+                        compact: true
+                    ))
+                    .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(
+                        isPomodoroFocus
+                        ? (pomodoroManager.isPaused ? Color.secondary : AppColors.togglMagenta)
+                        : (timerManager.isRunning ? Color.primary : .secondary)
+                    )
 
                     // Circular Magenta Start/Stop Button (#E54583 / #FF453A)
                     CircularPlayButton(

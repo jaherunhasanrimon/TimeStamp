@@ -87,6 +87,10 @@ struct TimeStampApp: App {
                     NotificationCenter.default.post(name: .tsToggleMiniTimer, object: nil)
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                Button("Idle Diagnostics...") {
+                    NotificationCenter.default.post(name: .tsOpenIdleDiagnostics, object: nil)
+                }
             }
 
             CommandGroup(after: .windowSize) {
@@ -120,6 +124,15 @@ struct TimeStampApp: App {
         }
         .windowResizability(.contentSize)
 
+        // Live Idle Detection Diagnostics HUD Window
+        Window("Idle Diagnostics", id: "idle-diagnostics") {
+            IdleDiagnosticsView(isStandaloneWindow: true)
+                .environment(idleManager)
+                .environment(timerManager)
+                .preferredColorScheme(resolvedColorScheme)
+        }
+        .windowResizability(.contentSize)
+
         // macOS System Menu Bar Companion (SYS-01, SYS-02)
         MenuBarExtra {
             MenuBarPopoverView()
@@ -145,41 +158,75 @@ private struct RootWorkspaceContainer: View {
     @Binding var isFullWorkspace: Bool
     @Binding var selectedDestination: SidebarDestination?
 
+    @Environment(PersistenceStore.self) private var store
+    @Environment(TimerManager.self) private var timerManager
+    @Environment(NotificationManager.self) private var notificationManager
     @Environment(IdleDetectionManager.self) private var idleManager
     @Environment(\.openWindow) private var openWindow
 
+    @AppStorage("goalCelebrationsEnabled") private var goalCelebrationsEnabled: Bool = true
+    @AppStorage("notificationsEnabled") private var notificationsEnabled: Bool = true
+    @State private var activeCelebration: GoalCelebrationPayload? = nil
+    @State private var celebrationDismissTask: _Concurrency.Task<Void, Never>? = nil
+
     var body: some View {
-        Group {
-            if isFullWorkspace {
-                NavigationSplitView {
-                    AppSidebar(
-                        selection: $selectedDestination,
-                        onSwitchToCompact: { isFullWorkspace = false }
+        ZStack(alignment: .bottom) {
+            Group {
+                if isFullWorkspace {
+                    NavigationSplitView {
+                        AppSidebar(
+                            selection: $selectedDestination,
+                            onSwitchToCompact: { isFullWorkspace = false }
+                        )
+                    } detail: {
+                        DetailContainerView(destination: $selectedDestination)
+                    }
+                    .frame(
+                        minWidth: 800,
+                        idealWidth: 1080,
+                        minHeight: 580,
+                        idealHeight: 740
                     )
-                } detail: {
-                    DetailContainerView(destination: $selectedDestination)
+                } else {
+                    CompactTrackerView(
+                        onExpandToWorkspace: { isFullWorkspace = true }
+                    )
+                    .frame(
+                        minWidth: 400,
+                        idealWidth: 460,
+                        maxWidth: 600,
+                        minHeight: 520,
+                        idealHeight: 720
+                    )
                 }
-                .frame(
-                    minWidth: 800,
-                    idealWidth: 1080,
-                    minHeight: 580,
-                    idealHeight: 740
+            }
+
+            if let payload = activeCelebration {
+                GoalCelebrationBannerView(
+                    payload: payload,
+                    onShare: {
+                        GoalStreakShareRenderer.shareOrSaveImage(for: payload)
+                    },
+                    onDismiss: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            activeCelebration = nil
+                        }
+                    }
                 )
-            } else {
-                CompactTrackerView(
-                    onExpandToWorkspace: { isFullWorkspace = true }
-                )
-                .frame(
-                    minWidth: 400,
-                    idealWidth: 460,
-                    maxWidth: 600,
-                    minHeight: 520,
-                    idealHeight: 720
-                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(90)
             }
         }
         .onAppear {
             SystemIntegrationManager.shared.applyDockIconPolicy()
+        }
+        .onChange(of: timerManager.currentDuration) { _, _ in
+            evaluateGoalCelebrations()
+        }
+        .onChange(of: store.timeEntries) { _, _ in
+            evaluateGoalCelebrations()
         }
         .onReceive(NotificationCenter.default.publisher(for: .tsToggleMiniTimer)) { _ in
             if let existing = NSApp.windows.first(where: { $0.title == "Mini Timer" && $0.isVisible }) {
@@ -188,11 +235,70 @@ private struct RootWorkspaceContainer: View {
                 openWindow(id: "mini-timer")
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .tsOpenIdleDiagnostics)) { _ in
+            openWindow(id: "idle-diagnostics")
+        }
         .sheet(isPresented: Binding(
             get: { idleManager.isPromptPresented },
             set: { if !$0 { idleManager.dismissPrompt() } }
         )) {
             IdleResolutionSheet()
+        }
+    }
+
+    private func evaluateGoalCelebrations() {
+        guard goalCelebrationsEnabled else { return }
+        let activeDuration = timerManager.activeEntry != nil ? timerManager.currentDuration : 0
+
+        for goal in store.orderedGoals where goal.targetType == .atLeast {
+            let prog = store.progress(
+                for: goal,
+                activeEntry: timerManager.activeEntry,
+                activeDuration: activeDuration
+            )
+            if prog.isCompleted,
+               store.checkAndMarkCelebration(
+                   for: goal,
+                   currentPeriodDuration: prog.completedDuration,
+                   celebrationsEnabled: goalCelebrationsEnabled
+               ) {
+                let stats = store.streakInfo(
+                    for: goal,
+                    activeEntry: timerManager.activeEntry,
+                    activeDuration: activeDuration
+                )
+                let payload = GoalCelebrationPayload(
+                    goal: goal,
+                    trackedDuration: prog.completedDuration,
+                    streakInfo: stats
+                )
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    activeCelebration = payload
+                }
+
+                if notificationsEnabled {
+                    let unit = GoalStreakManager.streakUnitLabel(for: goal.cadence, count: stats.currentStreak)
+                    notificationManager.sendNotification(
+                        title: "Goal Completed: \(goal.title)",
+                        subtitle: "🔥 \(stats.currentStreak) \(unit) streak",
+                        body: "\(DateHelper.formatHumanDuration(prog.completedDuration)) / \(DateHelper.formatHumanDuration(goal.targetDuration)) tracked"
+                    )
+                }
+
+                celebrationDismissTask?.cancel()
+                celebrationDismissTask = _Concurrency.Task {
+                    try? await _Concurrency.Task.sleep(for: .seconds(9))
+                    guard !_Concurrency.Task.isCancelled else { return }
+                    await MainActor.run {
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            if activeCelebration?.id == payload.id {
+                                activeCelebration = nil
+                            }
+                        }
+                    }
+                }
+                break
+            }
         }
     }
 }

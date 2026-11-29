@@ -4,6 +4,7 @@ import SwiftUI
 /// Used both inside the toolbar Tomato Popover and as a standalone floating Pomodoro Window.
 public struct PomodoroPopoverView: View {
     @Environment(PomodoroManager.self) private var pomodoro
+    @Environment(TimerManager.self) private var timerManager
     @Environment(PersistenceStore.self) private var store
     @Environment(\.openWindow) private var openWindow
 
@@ -14,6 +15,7 @@ public struct PomodoroPopoverView: View {
     @State private var isSettingsExpanded: Bool = false
     @State private var isProjectPickerPresented: Bool = false
     @State private var isTagPickerPresented: Bool = false
+    @State private var isExistingTimerConflictPresented: Bool = false
 
     @State private var draftDescription: String = ""
     @State private var draftProjectId: UUID? = nil
@@ -168,7 +170,7 @@ public struct PomodoroPopoverView: View {
 
                     Text(phaseSubtitle)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(pomodoro.isRunning ? accentColor : .secondary)
+                        .foregroundStyle(pomodoro.isRunning && !pomodoro.isPaused ? accentColor : .secondary)
                 }
             }
             .frame(width: 204, height: 204)
@@ -177,13 +179,17 @@ public struct PomodoroPopoverView: View {
             VStack(spacing: 8) {
                 if !pomodoro.isRunning && !pomodoro.isPaused {
                     Button {
-                        pomodoro.start(
-                            description: pomodoro.focusDescription,
-                            projectId: pomodoro.focusProjectId,
-                            taskId: pomodoro.focusTaskId,
-                            tagIds: pomodoro.focusTagIds,
-                            isBillable: pomodoro.focusIsBillable
-                        )
+                        if pomodoro.sessionType == .work && timerManager.activeEntry != nil {
+                            isExistingTimerConflictPresented = true
+                        } else {
+                            pomodoro.start(
+                                description: pomodoro.focusDescription,
+                                projectId: pomodoro.focusProjectId,
+                                taskId: pomodoro.focusTaskId,
+                                tagIds: pomodoro.focusTagIds,
+                                isBillable: pomodoro.focusIsBillable
+                            )
+                        }
                     } label: {
                         Text("Start session")
                             .font(.system(size: 13, weight: .semibold))
@@ -197,14 +203,14 @@ public struct PomodoroPopoverView: View {
                 } else {
                     HStack(spacing: 8) {
                         Button {
-                            if pomodoro.isRunning {
-                                pomodoro.pause()
-                            } else {
+                            if pomodoro.isPaused {
                                 pomodoro.resume()
+                            } else {
+                                pomodoro.pause()
                             }
                         } label: {
-                            Label(pomodoro.isRunning ? "Pause" : "Resume",
-                                  systemImage: pomodoro.isRunning ? "pause.fill" : "play.fill")
+                            Label(pomodoro.isPaused ? "Resume" : "Pause",
+                                  systemImage: pomodoro.isPaused ? "play.fill" : "pause.fill")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
@@ -213,6 +219,20 @@ public struct PomodoroPopoverView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
+
+                        Button {
+                            pomodoro.stop()
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppColors.destructive)
+                                .frame(width: 34, height: 34)
+                                .background(AppColors.destructive.opacity(0.14))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Stop focus session")
+                        .accessibilityLabel("Stop Pomodoro session")
 
                         Button {
                             pomodoro.skip()
@@ -266,6 +286,35 @@ public struct PomodoroPopoverView: View {
         .frame(width: 280)
         .frame(maxHeight: isStandaloneWindow ? .infinity : nil)
         .background(AppColors.cardBackground)
+        .confirmationDialog(
+            "A timer is already active",
+            isPresented: $isExistingTimerConflictPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Save active timer & start Focus") {
+                pomodoro.start(
+                    description: pomodoro.focusDescription,
+                    projectId: pomodoro.focusProjectId,
+                    taskId: pomodoro.focusTaskId,
+                    tagIds: pomodoro.focusTagIds,
+                    isBillable: pomodoro.focusIsBillable,
+                    conflictPolicy: .stopPreviousAndStartNew
+                )
+            }
+            Button("Continue active timer as Focus") {
+                pomodoro.start(
+                    description: pomodoro.focusDescription,
+                    projectId: pomodoro.focusProjectId,
+                    taskId: pomodoro.focusTaskId,
+                    tagIds: pomodoro.focusTagIds,
+                    isBillable: pomodoro.focusIsBillable,
+                    conflictPolicy: .reuseActiveEntry
+                )
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Choose whether to stop and save your current timer or continue it inside this Pomodoro focus session.")
+        }
     }
 
     @ViewBuilder

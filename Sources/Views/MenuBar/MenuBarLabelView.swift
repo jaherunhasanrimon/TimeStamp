@@ -20,17 +20,27 @@ public struct MenuBarLabelView: View {
 
     public var body: some View {
         Group {
-            if pomodoroManager.isRunning {
-                // Active Pomodoro Session in Menu Bar
+            if pomodoroManager.isRunning || pomodoroManager.isPaused {
+                // Active or Paused Pomodoro Session in Menu Bar
                 HStack(spacing: AppSpacing.xs) {
+                    if pomodoroManager.isPaused && displayFormat != "duration_only" {
+                        Image(systemName: "pause.fill")
+                            .foregroundStyle(Color.orange)
+                    }
                     Text("🍅")
                     if displayFormat != "icon_only" {
                         Text(pomodoroManager.formattedRemainingTime)
                             .font(Font.system(size: 13, design: .default).monospacedDigit())
-                            .foregroundStyle(pomodoroManager.sessionType == .work ? AppColors.togglMagenta : AppColors.success)
+                            .foregroundStyle(
+                                pomodoroManager.isPaused
+                                ? Color.secondary
+                                : (pomodoroManager.sessionType == .work ? AppColors.togglMagenta : AppColors.success)
+                            )
                     }
                 }
-                .help("Pomodoro (\(pomodoroManager.sessionType.rawValue)): \(pomodoroManager.formattedRemainingTime) left")
+                .help(pomodoroManager.isPaused
+                      ? "Pomodoro (\(pomodoroManager.sessionType.rawValue)): Paused at \(pomodoroManager.formattedRemainingTime)"
+                      : "Pomodoro (\(pomodoroManager.sessionType.rawValue)): \(pomodoroManager.formattedRemainingTime) left")
             } else if timerManager.isRunning {
                 HStack(spacing: AppSpacing.xs) {
                     if displayFormat != "duration_only" {
