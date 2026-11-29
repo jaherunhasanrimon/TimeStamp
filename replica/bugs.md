@@ -57,3 +57,50 @@ All identified issues have been fixed and regression-tested. Release build is ve
 - **Regression Tests Added:** 3 new tests in `Tests/Phase5SystemIntegrationTests.swift` (D-IDLE-01 suite)
 - **Test Suite After Fix:** 132/132 passing, exit code 0
 - **Status:** FIXED
+
+
+---
+
+### BUG-08 [Severity S1 - Functional] Idle Detection False Trigger After 10 Minutes of Active Usage (`.null` Event Type Regression)
+
+- **Discovered:** Interactive macOS Verification (elapsed `00:10:31`, threshold `10 min`, active timer `"Research"`, user actively using Mac)
+- **Symptom:** After the D-IDLE-01 fix (`6929952`), the immediate 0m popup at timer start stopped, **but idle detection still falsely triggered `"You were inactive for 10m"` right after 10 minutes of active Mac usage**.
+- **Root Cause:**
+  1. `IdleDetectionManager.swift` still queried `CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)` (`CGEventType.null`, raw value `0`) instead of `kCGAnyInputEventType` (`((CGEventType)(~0))`, raw value `0xFFFFFFFF` / `UInt32.max`).
+  2. Verified against macOS SDK headers (`CGEventTypes.h:491`, `CGEventSource.h:139`) and live CoreGraphics telemetry on this Mac: `.null` returned `15856s–15890s` (~4.4 hours) continuously while the user actively clicked/moved/typed, whereas `CGEventType(rawValue: ~0 as UInt32)!` (`kCGAnyInputEventType`) returned `0.004s–31.3s` and reset on real mouse movement, clicks, drags, scroll wheel, and keyboard input.
+  3. **Why D-IDLE-01 failed:** D-IDLE-01 only added `effectiveIdleSeconds = min(rawIdleSeconds, secondsSinceSessionStart)` without replacing `.null`. Since `.null` stayed at 4+ hours, the session-age clamp only masked the broken measurement until `secondsSinceSessionStart >= thresholdSeconds` (10 minutes), at which point `min(15890, 600) == 600` forced a guaranteed false alert.
+  4. Also found secondary gaps: `restoreActiveSession()` ran in `TimerManager.init` before `IdleDetectionManager.shared` attached callbacks; no `SleepWakeMonitor` protected against sleep/DarkWake idle spikes; and `dismissPrompt()` wiped `timerSessionStartedAt`.
+- **Fix:**
+  - Defined `IdleDetectionManager.anyInputEventType = CGEventType(rawValue: ~0 as UInt32)!` (`kCGAnyInputEventType`, `0xFFFFFFFF`) and switched live polling to `CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Self.anyInputEventType)`.
+  - Preserved `effectiveIdleSeconds = min(rawAnyInputIdleSeconds, now - effectiveSessionFloor)` and `idleStartedAt = max(active.startDate, now - effectiveIdleSeconds)` so inactivity is always calculated from the last genuine input event bounded by session start, wake time, and last resolution time.
+  - Wired `onTimerSessionEnded` from `TimerManager`, initialized restored-session baseline if `timerManager.isRunning` at launch, and added `SleepWakeMonitor` hooks (`handleSystemWillSleep` / `handleSystemDidWake`).
+  - Added privacy-safe structured diagnostic logging (`os.Logger`, in-memory buffer, `~/Library/Logs/TimeStamp/idle-diagnostics.log`) and live `IdleDiagnosticsView` HUD in Settings → Idle & Reminders + standalone `Window("Idle Diagnostics")`.
+- **Regression Tests Added:** Scenarios 1–10 + `Diagnostic snapshot` in `Tests/Phase5SystemIntegrationTests.swift` (using injectable `SimulatedInputClock` — deterministic simulated tests only; live 12+ minute real HID test requires interactive verification on macOS).
+- **Test Suite:** 138/138 passing (25 suites, exit code 0)
+- **Status:** FIXED (Awaiting 12+ min interactive macOS verification by user)
+
+
+---
+
+### BUG-09 [Severity S1 - Functional] Top Timer Countdown Mismatch & Unidirectional Pomodoro Stop Synchronization
+
+- **Discovered:** Interactive macOS testing (screenshots of Compact Tracker + Pomodoro Popover + Menu Bar Companion)
+- **Symptoms:**
+  1. During an active Pomodoro focus session (`24:46` / `24:36` remaining), `ActiveTimerBar` and `MenuBarPopoverView` displayed elapsed upward time (`0:00:14` / `00:00:24`) instead of the active Pomodoro remaining countdown (`24:46` / `24:36`).
+  2. Clicking Stop in the normal timer (`ActiveTimerBar` / `MenuBarPopoverView` / `FloatingMiniTimerView` / `⌘S` / `⌥⇧T`) saved `"Pomodoro Session"` and cleared `TimerManager`, **but left `PomodoroManager` counting down in the background** without stopping or resetting it.
+  3. `PomodoroPopoverView` lacked a dedicated Stop button (only `Pause`, `Skip`, and `Reset`), `PomodoroManager.reset()` did not stop `TimerManager`, `PomodoroPopoverView` checked `pomodoro.isRunning` instead of `pomodoro.isPaused` (breaking Resume while paused), and `PomodoroManager.resume()` hardcoded `"Pomodoro Session"` without restoring project/task/tag/billable metadata if unlinked.
+- **Root Cause:**
+  - Coupling between `PomodoroManager` and `TimerManager` was one-way only (`PomodoroManager` called `timerManager.*`, while `TimerManager.stop()`, `pause()`, `resume()`, and `discard()` never notified `PomodoroManager`).
+  - `TimeEntry` and `PersistenceStore` had no `pomodoroSessionId` linkage or snapshot verification across restarts.
+  - `ActiveTimerBar`, `MenuBarPopoverView`, and `FloatingMiniTimerView` read `timerManager.compactFormattedDuration` / `formattedDuration` directly without checking `pomodoroManager.isFocusSessionActive`.
+- **Fix Implemented:**
+  - Created [`Sources/Core/Pomodoro/PomodoroSessionCoordinator.swift`](Sources/Core/Pomodoro/PomodoroSessionCoordinator.swift) with explicit `SyncOrigin` (`.pomodoro`, `.normalTimer`, `.system`), reentrancy lock (`isSynchronizing`), idempotent `finalizedSessionIds` tracking, `ExistingTimerConflictPolicy` (`.smartDefault`, `.reuseActiveEntry`, `.stopPreviousAndStartNew`), and shared `PomodoroSessionCoordinator.topBarDisplayText(timerManager:pomodoro:compact:)`.
+  - Added backward-compatible `pomodoroSessionId: UUID?` to `TimeEntry.swift` and `activePomodoroSession: PomodoroSessionSnapshot?` to `PersistenceStore.swift`.
+  - Updated `TimerManager.swift` and `PomodoroManager.swift` to share injectable `nowProvider` timestamps across synchronized Start, Pause, Resume, Stop, Skip, Discard, and Restart rehydration.
+  - Added dedicated **Stop** button (`pomodoro.stop()`), fixed `pomodoro.isPaused` Pause/Resume button toggle, and added conflict confirmation dialog in `PomodoroPopoverView.swift`; synchronized `ActiveTimerBar.swift`, `MenuBarPopoverView.swift`, `MenuBarLabelView.swift`, and `FloatingMiniTimerView.swift`.
+- **Automated Regression Suite:** Added `Tests/PomodoroSyncTests.swift` (**178/178 tests across 28 suites pass** in `0.261s`, exit code `0`).
+- **Manual macOS Verification (`TimeStamp.app` Release Build, 2026-11-29):**
+  - **TEST A — Countdown Synchronization: PASS** (Top timer and Pomodoro countdown displayed identical remaining time and remained synchronized).
+  - **TEST B — Stop from Top Timer: PASS** (Clicking the red Stop button in the main timer bar stopped Pomodoro simultaneously and saved the linked `TimeEntry`).
+  - **TEST C — Stop from Pomodoro: PASS** (Clicking Stop inside the Pomodoro interface stopped the normal timer simultaneously and saved the linked `TimeEntry`).
+- **Status:** **RESOLVED**

@@ -86,3 +86,151 @@ Systematic parity engineering across Phases 0–6 completed cleanly on Apple Sil
 
 ### Release Build
 Rebuilt `TimeStamp.app` from clean release target.
+
+
+---
+
+## Phase 8 — CoreGraphics `kCGAnyInputEventType` Fix & Idle Diagnostics (`BUG-08`)
+
+**Date:** 2026-11-28  
+**Trigger:** Regression reported during Manual QA — idle prompt fired after `10m` (`00:10:31`) despite continuous Mac usage.
+
+### Root Cause
+`IdleDetectionManager` passed `eventType: .null` (`0`) instead of `kCGAnyInputEventType` (`((CGEventType)(~0))` = `0xFFFFFFFF`) to `CGEventSource.secondsSinceLastEventType`. D-IDLE-01 clamped against `sessionAge` without fixing `.null`, delaying the false trigger from `0s` to `idleThresholdMinutes` (`10m`).
+
+### Changes
+- **`Sources/Core/System/IdleDetectionManager.swift`**
+  - Added `IdleDetectionManager.anyInputEventType = CGEventType(rawValue: ~0 as UInt32)!` (`kCGAnyInputEventType`).
+  - Added injectable `inputEventIdleProvider: ((CGEventType) -> TimeInterval)?` (backward-compatible with `idleSecondsProvider`).
+  - Switched live CoreGraphics call from `.null` to `Self.anyInputEventType`.
+  - Preserved session-start baseline, restored-session launch baseline, pause/resume handling, `keepIdleTime` resolution floor, `onTimerSessionEnded` cleanup, and added `SleepWakeMonitor` hooks (`handleSystemWillSleep` / `handleSystemDidWake`).
+  - Added `IdleDiagnosticsSnapshot`, privacy-safe `os.Logger` + rolling `~/Library/Logs/TimeStamp/idle-diagnostics.log` logging (zero keystrokes/screenshots/entry descriptions).
+- **`Sources/Core/Timer/TimerManager.swift`**
+  - Added `onTimerSessionEnded` callback invoked on `stop()` and `discard()`.
+- **`Sources/Views/Common/IdleDiagnosticsView.swift`**, **`IdleAndRemindersSettingsView.swift`**, **`TimeStampApp.swift`**, **`AppNotifications.swift`**
+  - Added real-time 1-second verification HUD showing seconds since last input (`kCGAnyInputEventType` + mouse/click/key/scroll breakdown), configured threshold, timer state, idle classification, decision reason, and copyable poll log.
+- **`Tests/Phase5SystemIntegrationTests.swift`**
+  - Added `SimulatedInputClock` and regression tests for all 10 scenarios + diagnostics integrity.
+
+### Verification
+- **Automated suite:** `./scripts/run-qa-tests.sh` -> **138/138 tests in 25 suites passed** (`0.152s`, exit code `0`).
+- **Live CoreGraphics SDK check:** Confirmed `.null` read `15856s–15890s` while `anyInput (~0)` read `0.004s–31.34s` on this Mac.
+- **Release build:** Clean release binary built and bundled into `TimeStamp.app`.
+
+
+---
+
+## Feature — Manual Goal Priority & Drag-and-Drop Reordering
+
+**Date:** 2026-11-29  
+**Architecture:** Strict separation between manual priority ordering (`GoalPriorityManager`, `Goal.priorityOrder`) and goal progression calculations (`PersistenceStore.progress(for:)` / `entryMatchesGoal`).
+
+### Changes
+- **`Sources/Models/Goal.swift`**
+  - Added `priorityOrder: Int` persisted via `Codable` and backward-compatible decoding (`needsPriorityMigration` detects legacy JSON entries lacking `priorityOrder`).
+- **`Sources/Core/Goals/GoalPriorityManager.swift`**
+  - Dedicated manager owning manual ordering (`orderedGoals`, `migrateAndNormalizeIfNeeded`, `append`/bottom insert, `remove`/normalize, `moveGoal(toInsertionIndex:)`, `moveGoal(toPriorityIndex:)`, `moveGoalUp`, `moveGoalDown`, `moveGoalToTop`, `moveGoalToBottom`, `canMoveUp`, `canMoveDown`, `priorityNumber`).
+  - Zero coupling to goal progress, completion status, recurrence dates, or active timers.
+- **`Sources/Models/PersistenceStore.swift`**
+  - Safe load-time migration preserving existing array order and persisting assigned `0..<count` priorities without altering unrelated goal fields.
+  - Added `orderedGoals` and priority-manipulation methods (`reorderGoal`, `moveGoal`, `moveGoalUp`, `moveGoalDown`, `moveGoalToTop`, `moveGoalToBottom`, `canMoveGoalUp`, `canMoveGoalDown`, `priorityNumber`).
+- **`Sources/Views/Common/GoalsCardView.swift`**, **`EntriesListView.swift`**, **`DashboardView.swift`**
+  - Added subtle 6-dot drag grip + monospaced priority number (`1, 2, 3...`), smooth macOS vertical drag-and-drop with magenta insertion bar, accidental `KEEP GOING` drag guard, context-menu priority actions (`Move to Top/Up/Down/Bottom`), and keyboard/VoiceOver accessibility actions.
+  - Rendered `GoalsCardView` consistently in Full Workspace (`EntriesListView`, `DashboardView`) as well as `CompactTrackerView`.
+- **`Tests/GoalPriorityTests.swift`**
+  - Added 14+ test scenarios covering all ordering, drag-and-drop, persistence/restart, legacy migration, conflict prevention, cross-workspace consistency, and strict progression/completion/timer/edit independence invariants.
+
+
+---
+
+## Feature — Goal Streaks, Historical Period Records, Statistics & Celebrations
+
+**Date:** 2026-11-29  
+**Reference Research:** `replica/research/goal-streak-behavior.md` (grounded in `docs.toggl.com/goals-in-toggl-2.0` and `replica/research/goals-behavior.md`).  
+**Architecture:** Three strictly decoupled engines under `Sources/Core/Goals/`:
+1. `GoalPriorityManager` — manual visual display order (`priorityOrder`) only.
+2. `GoalProgressCalculator` — period entry matching & progress computation only.
+3. `GoalStreakManager` — period boundaries, downtime reconciliation, persistent `GoalPeriodRecord` history, streaks/rates, and one-time celebrations only.
+
+### Changes
+- **`Sources/Models/Goal.swift`**, **`Sources/Models/GoalPeriodRecord.swift`**
+  - Added backward-compatible `configVersion`, `isArchived`, and `archivedAt` to `Goal`.
+  - Created `GoalPeriodRecord` & `GoalFilterSnapshot` storing `goalId`, local calendar `periodKey`, `periodStart`, `periodEnd`, `cadence`, `targetType`, `targetDuration`, `actualDuration`, `outcome` (`in_progress`, `success`, `missed`, `over_limit`, `not_applicable`), `completedAt`, `goalConfigVersion`, and `isFinalized`.
+- **`Sources/Core/Goals/GoalProgressCalculator.swift`**, **`Sources/Core/Goals/GoalStreakManager.swift`**
+  - Extracted pure progress calculation (`GoalProgressCalculator`) supporting configurable `firstWeekday`.
+  - Implemented `GoalStreakManager` with Daily / Weekday (Mon–Fri skipping Sat/Sun) / Weekly (configurable Monday/Sunday/Saturday week start) evaluation, `At least` (`actual >= target`) vs `Less than` (`actual <= target` confirmed only on period close, `.overLimit` if `actual > target`), downtime backfill, historical config-version preservation on goal edits, entry edit/delete recalculation, DST/timezone local calendar keying, archive & endDate cutoffs, and deduplication.
+- **`Sources/Models/PersistenceStore.swift`**
+  - Persisted `goalPeriodRecords` and `celebratedPeriodKeys` atomically with backward-compatible JSON decoding and zero fake/sample streak seeding.
+  - Added `archiveGoal`, `unarchiveGoal`, `archivedGoals`, `reconcileGoalPeriodRecords`, `streakInfo`, `recentPeriodHistory`, `checkAndMarkCelebration`, and injectable `nowProvider` clock.
+- **`Sources/Views/Common/GoalsCardView.swift`**, **`GoalStatisticsView.swift`**, **`GoalCelebrationView.swift`**, **`GoalEditorSheet.swift`**, **`GeneralAndAccountSettingsView.swift`**, **`TimeStampApp.swift`**
+  - Integrated compact per-row `🔥 N` streak badge (with muted `0` empty state), `"UNDER LIMIT"` badge for ongoing `Less than` goals, inline expandable consistency drawer, full `GoalStatisticsView` sheet (active + archived goals, visual outcome grid, historical snapshots, empty/insufficient-history state), Settings toggles (`goalCelebrationsEnabled`, `goalFirstWeekday`), and subtle non-blocking `GoalCelebrationBannerView` with `ImageRenderer` PNG share card export.
+- **`Tests/GoalStreakTests.swift`**
+  - Added 17 tests across all 24 specified scenarios + celebration & PNG share card checks.
+
+### Verification
+- **Automated QA Suite:** `./scripts/run-qa-tests.sh` -> **168/168 tests across 27 suites passed** (`0.218s`, exit code `0`).
+- **Feature Parity Check:** `python3 .agents/skills/replica-diff/parity.py replica/features.csv` -> `83.8 / 100`, Goals `100.0` (`4` features).
+- **Release Bundle & Restart Check:** Rebuilt (`swift build -c release`, `36.30s`), signed (`codesign --verify` valid), backed up production DB (`pre_goal_streaks_release_20261129_120849.json`), verified live launch & restart invariance (`SHA-256: 9d7a6e9494c204b64b5f8641cc7f8140c6ec71bf92a27b5c1cf0e91f19a30d02` identical across restart, `22/22` unique period records, `0` fake seeded streaks, priorities `0..4` intact).
+- **Visual Renders Inspected (Dark & Light):** `compact_streaks_dark.png`, `compact_streaks_light.png`, `goal_statistics_dark.png`, `goal_statistics_light.png`, `goal_streak_share_card.png`, `goal_celebration_banner_dark.png`.
+
+
+---
+
+## Feature Extension — Monthly Goals (`Every month`) & Weekly Selected Days
+
+**Date:** 2026-11-29  
+**Reference Research:** Updated `replica/research/goal-streak-behavior.md` Section 5 (documenting official Toggl Track docs for Monthly calendar windows, leap years, and Weekly active-day filtering).  
+**Architectural Preservation:** Kept strict independence across `GoalPriorityManager` (manual `priorityOrder`), `GoalProgressCalculator` (progress & schedule matching), and `GoalStreakManager` (calendar boundaries, historical `GoalPeriodRecord`s, streaks, and celebrations).
+
+### Changes
+- **`Sources/Models/Goal.swift` & `Sources/Models/GoalPeriodRecord.swift`**
+  - Added `GoalCadence.monthly` (`"Monthly"` with backward-compatible `"every month"` / `"monthly"` decoding) and `"monthly_YYYY-MM-01"` period keys.
+  - Added backward-compatible `selectedWeekdays: [Int]` (Foundation `1...7`), `effectiveSelectedWeekdays`, `normalizeSelectedWeekdays`, and `selectedWeekdaysSummary` to `Goal` and `GoalFilterSnapshot`, normalizing `[1,2,3,4,5,6,7]` and missing/`[]` uniformly as "All 7 days".
+- **`Sources/Core/Goals/GoalProgressCalculator.swift` & `Sources/Core/Goals/GoalStreakManager.swift`**
+  - Added `entryMatchesSchedule` so `.weekly` goals with custom `selectedWeekdays` exclude entries/live timers logged on unselected weekdays while `.daily`, `.weekdays`, and `.monthly` preserve their calendar rules.
+  - Added calendar-accurate `.monthly` intervals (`28`/`29`/`30`/`31` days including leap-year Feb 29), month-end finalization (no premature `.monthly` `Less than` completion mid-month), `streakUnitLabel` `"month"` / `"months"`, and boundary-checked finalized record preservation (`periodStart`/`periodEnd` + `recalculateDates` recalculation on entry edits/deletes).
+- **`Sources/Models/PersistenceStore.swift`**
+  - Added `defaultCalendar` parameter (`calendar: Calendar = .current` default) used consistently across `load()`, `saveGoal()`, `saveTimeEntry()`, `deleteTimeEntry()`, `reconcileGoalPeriodRecords()`, `streakInfo()`, `recentPeriodHistory()`, and `checkAndMarkCelebration()`.
+- **`Sources/Views/Goals/GoalEditorSheet.swift`, `GoalsCardView.swift`, `GoalStatisticsView.swift`**
+  - Exposed `"every month"` in cadence picker, conditional `ACTIVE DAYS IN WEEK` pills (`M T W T F S S` + `"Weekdays only"` / `"All 7 days"`, min 1 day guard) when `cadence == .weekly`, subtitle weekday summary, and `"MMMM yyyy"` monthly period labels in `GoalStatisticsView`.
+- **`Tests/GoalStreakTests.swift`**
+  - Expanded suite to **21 tests (29 scenarios)** covering consecutive monthly streaks, leap/non-leap February boundaries, Mon/Wed/Fri weekly filtering (completed + live active entries + missed unselected-only weeks), backward-compatible decoding, edit snapshot versioning across restart, and priority independence.
+
+### Verification
+- **Automated QA Suite:** `./scripts/run-qa-tests.sh` -> **172/172 tests across 27 suites passed** (`0.259s`, exit code `0`).
+- **Release Build & Signature:** `swift build -c release` (`38.61s`, exit code `0`) -> deployed to `TimeStamp.app`, signed (`codesign --verify --deep --strict` valid), launched cleanly (`PID 24089`), zero recent crash reports (`~/Library/Logs/DiagnosticReports/`).
+- **Production Data Invariance:** Backed up DB to `~/Library/Application Support/TimeStamp/backups/pre_monthly_weekdays_release_20261129_152851.json`; verified `SHA-256: f853da22d891da3f643bda177c403cb139855a48b387b5966c54f54d81c2aae1` unchanged across launch with all `5` goals, priorities `0..4`, `22` period records, and `1` celebration intact.
+- **Visual Renders Inspected (Dark & Light):** `compact_monthly_mwf_dark.png`, `compact_monthly_mwf_light.png`, `goal_editor_weekly_days_dark.png`, `goal_statistics_monthly_dark.png`.
+
+
+---
+
+## Bug Fix — Top Timer Countdown Display & Bidirectional Pomodoro Synchronization (`BUG-09`)
+
+**Date:** 2026-11-29  
+**Architecture:** Introduced `PomodoroSessionCoordinator` (`Sources/Core/Pomodoro/PomodoroSessionCoordinator.swift`) with explicit `SyncOrigin` routing, `isSynchronizing` reentrancy protection, idempotent `finalizedSessionIds` finalization, `ExistingTimerConflictPolicy`, shared `nowProvider` timestamps, and shared `topBarDisplayText(timerManager:pomodoro:compact:)` source of truth.
+
+### Changes
+- **`Sources/Core/Pomodoro/PomodoroSessionCoordinator.swift`** *(new)*
+  - Bidirectional coordinator synchronizing `Start`, `Pause`, `Resume`, `Stop`, `Skip`, `Reset`, `Discard`, and `Restart` between `PomodoroManager` and `TimerManager` without circular singleton dependencies or recursive callbacks.
+  - Exposes `PomodoroSessionSnapshot` and `topBarDisplayText` so top timer bar, floating mini-timer, menu bar popover, and Pomodoro window read the exact same countdown (`MM:SS`) during an active focus session while normal `TimeEntry` recording still tracks real elapsed productive time.
+- **`Sources/Models/TimeEntry.swift` & `Sources/Models/PersistenceStore.swift`**
+  - Added backward-compatible `pomodoroSessionId: UUID?` on `TimeEntry` (`decodeIfPresent` / `encodeIfPresent`) and optional `activePomodoroSession: PomodoroSessionSnapshot?` in `PersistenceStore` for restart consistency without duplicating active entries.
+- **`Sources/Core/Timer/TimerManager.swift` & `Sources/Core/Pomodoro/PomodoroManager.swift`**
+  - Added coordinator notifications from `TimerManager.pause()`, `resume()`, `stop()`, `discard()` and explicit `stop()`, conflict-safe `start(..., conflictPolicy:)`, non-incrementing early manual stop (`.manuallyStopped`, no break auto-transition), exact-elapsed natural completion, and break isolation.
+- **`Sources/Views/Timer/ActiveTimerBar.swift`, `FloatingMiniTimerView.swift`, `MenuBarPopoverView.swift`, `MenuBarLabelView.swift`, `PomodoroPopoverView.swift`**
+  - Switched top bar, mini-timer, and menu bar popover to `PomodoroSessionCoordinator.topBarDisplayText`.
+  - Added dedicated `Stop` button (`pomodoro.stop()`) to `PomodoroPopoverView` & Menu Bar Pomodoro banner, fixed `pomodoro.isPaused` button toggle bug in `PomodoroPopoverView`, added paused menu bar indicator, and added active-timer conflict confirmation dialog when starting Pomodoro while an unlinked normal timer is running.
+- **`Tests/PomodoroSyncTests.swift`** *(new)*
+  - Added 6 comprehensive `@Test` suites covering 25m/26m synced countdown displays across simulated time progression, bidirectional Pause/Resume freeze & continuity, bidirectional early Stop (normal timer & Pomodoro) with single elapsed entry + non-incremented count, repeated-Stop idempotency, break isolation, non-overlapping conflict policies, restart consistency, and Goals/Priority/Streak preservation.
+
+### Verification
+- **Automated QA Suite:** `./scripts/run-qa-tests.sh` -> **178/178 tests across 28 suites passed** (`0.261s`, exit code `0`).
+- **Release Build & Signing:** `swift build -c release` (`37.80s`, exit code `0`) -> deployed to `TimeStamp.app`, signed (`codesign --verify --deep --strict` valid), launched cleanly (`PID 32948`).
+- **Production Data Invariance:** Backed up production DB (`~/Library/Application Support/TimeStamp/backups/pre_pomodoro_sync_fix_20261129_185511.json`); confirmed `SHA-256: 99f0bf51cd40701618ee8f00e073aaa32d201a9e4af5c58d0112dc8a2df86108` intact (`61` entries, `0` active entries, `5` goals `priorityOrder` `0..4`).
+- **Visual Renders Inspected:** `pomodoro_sync_top_and_window_dark.png` (showing synchronized `24:00` in both Pomodoro & Top Bar + `TODAY TOTAL 0:01:00` + explicit Pomodoro Stop button) and `pomodoro_sync_menubar_dark.png`.
+- **Manual macOS Acceptance Testing (`TimeStamp.app` Release Build, 2026-11-29):**
+  - **TEST A — Countdown Synchronization: PASS** (Top timer and Pomodoro countdown displayed matching remaining time and remained synchronized).
+  - **TEST B — Stop from Top Timer: PASS** (Red Stop button in the main timer bar stopped Pomodoro simultaneously and saved the linked time entry).
+  - **TEST C — Stop from Pomodoro: PASS** (Stop button in Pomodoro stopped the normal timer simultaneously and saved the linked time entry).
+  - **BUG-09 Closed:** All manual sync acceptance checks verified cleanly with zero source modifications and `178/178` automated tests preserved.
