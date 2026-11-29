@@ -10,7 +10,8 @@ struct Phase4GoalsPomodoroTests {
     func multiProjectAndUnlimitedGoals() {
         let store = PersistenceStore(inMemory: true)
         let cal = Calendar.current
-        let now = Date()
+        // Use 2:00 PM today so adding -3h..-15m always stays within the same calendar day (no midnight flakiness).
+        let now = cal.startOfDay(for: Date()).addingTimeInterval(14 * 3600)
 
         let projA = Project(name: "Python DS", colorHex: "#E54583")
         let projB = Project(name: "MATHS", colorHex: "#36B37E")
