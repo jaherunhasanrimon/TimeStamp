@@ -3,6 +3,9 @@ import SwiftUI
 public struct IdleAndRemindersSettingsView: View {
     @Environment(IdleDetectionManager.self) private var idleManager
     @Environment(ReminderManager.self) private var reminderManager
+    @Environment(\.openWindow) private var openWindow
+
+    @State private var isDiagnosticsExpanded: Bool = true
 
     private let weekdayItems: [(id: Int, short: String)] = [
         (2, "Mon"), (3, "Tue"), (4, "Wed"), (5, "Thu"), (6, "Fri"), (7, "Sat"), (1, "Sun")
@@ -30,9 +33,27 @@ public struct IdleAndRemindersSettingsView: View {
                     .font(AppTypography.body)
                     .disabled(!idleManager.isEnabled)
 
-                    Text("Uses local macOS HID inactivity time cleanly without requiring Accessibility or Screen Recording access.")
+                    Text("Uses local macOS HID inactivity (`kCGAnyInputEventType`) without requiring Accessibility or Screen Recording access.")
                         .font(AppTypography.caption)
                         .foregroundStyle(.secondary)
+
+                    Divider()
+
+                    HStack {
+                        Button("Open Live Diagnostics Window") {
+                            openWindow(id: "idle-diagnostics")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Spacer()
+                    }
+
+                    DisclosureGroup("Live Idle Diagnostics (Verification Mode)", isExpanded: $isDiagnosticsExpanded) {
+                        IdleDiagnosticsView(isStandaloneWindow: false)
+                            .padding(.top, AppSpacing.sm)
+                    }
+                    .font(AppTypography.label)
                 }
                 .padding(AppSpacing.lg)
                 .frame(maxWidth: .infinity, alignment: .leading)

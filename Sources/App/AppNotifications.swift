@@ -7,4 +7,5 @@ public extension Notification.Name {
     static let tsShowSettings = Notification.Name("TimeStamp.ShowSettings")
     static let tsOpenPomodoroWindow = Notification.Name("TimeStamp.OpenPomodoroWindow")
     static let tsToggleMiniTimer = Notification.Name("TimeStamp.ToggleMiniTimer")
+    static let tsOpenIdleDiagnostics = Notification.Name("TimeStamp.OpenIdleDiagnostics")
 }
