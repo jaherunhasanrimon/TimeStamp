@@ -14,21 +14,45 @@ public final class PomodoroManager {
         public var id: String { rawValue }
     }
 
+    public enum SessionStopReason: String, Codable, Equatable {
+        case completedNormally
+        case skippedPhase
+        case manuallyStopped
+    }
+
     // MARK: - State Properties
     public private(set) var sessionType: SessionType = .work
     public private(set) var isRunning: Bool = false
     public private(set) var isPaused: Bool = false
     public private(set) var completedWorkSessions: Int = 0
+    public private(set) var activeSessionId: UUID? = nil
+    public private(set) var linkedTimeEntryId: UUID? = nil
+    public private(set) var lastStopReason: SessionStopReason? = nil
+
+    /// True whenever a productive Pomodoro focus session is active (either ticking or paused).
+    /// Break phases and idle states always return `false`.
+    public var isFocusSessionActive: Bool {
+        sessionType == .work && (isRunning || isPaused)
+    }
 
     // Configurable Durations (in seconds)
     public var workDuration: TimeInterval = 25 * 60 {
-        didSet { if !isRunning { resetCountdown() }; persistConfig() }
+        didSet {
+            if !isRunning && !isPaused { resetCountdown() }
+            persistConfig()
+        }
     }
     public var shortBreakDuration: TimeInterval = 5 * 60 {
-        didSet { if !isRunning { resetCountdown() }; persistConfig() }
+        didSet {
+            if !isRunning && !isPaused { resetCountdown() }
+            persistConfig()
+        }
     }
     public var longBreakDuration: TimeInterval = 15 * 60 {
-        didSet { if !isRunning { resetCountdown() }; persistConfig() }
+        didSet {
+            if !isRunning && !isPaused { resetCountdown() }
+            persistConfig()
+        }
     }
     public var targetIntervalCount: Int = 4 {
         didSet { persistConfig() }
@@ -68,6 +92,21 @@ public final class PomodoroManager {
         self.focusTaskId = taskId
         self.focusTagIds = tagIds
         self.focusIsBillable = isBillable
+
+        // Keep live linked active TimeEntry synchronized if user edits Details mid-session
+        if isFocusSessionActive, let active = timerManager.activeEntry,
+           active.pomodoroSessionId == activeSessionId || active.id == linkedTimeEntryId {
+            let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                active.entryDescription = trimmed
+            }
+            active.projectId = projectId
+            active.taskId = taskId
+            active.tagIds = tagIds
+            active.isBillable = isBillable
+            timerManager.persistActiveEntryUpdate()
+        }
+        persistState()
     }
 
     // Live Countdown / Count-up
@@ -112,16 +151,25 @@ public final class PomodoroManager {
     private let timerManager: TimerManager
     private let notificationManager: NotificationManager
     private let isInMemory: Bool
+    private let nowProvider: () -> Date
+    private let userDefaults: UserDefaults
+    public private(set) var coordinator: PomodoroSessionCoordinator!
 
     public init(
         timerManager: TimerManager? = nil,
         notificationManager: NotificationManager? = nil,
-        inMemory: Bool? = nil
+        inMemory: Bool? = nil,
+        nowProvider: @escaping () -> Date = { Date() },
+        userDefaults: UserDefaults = .standard
     ) {
         let resolvedTimer = timerManager ?? TimerManager.shared
         self.timerManager = resolvedTimer
         self.notificationManager = notificationManager ?? NotificationManager.shared
         self.isInMemory = inMemory ?? resolvedTimer.isInMemoryStore
+        self.nowProvider = nowProvider
+        self.userDefaults = userDefaults
+        self.coordinator = PomodoroSessionCoordinator(timerManager: resolvedTimer, pomodoroManager: self)
+
         if !self.isInMemory {
             loadConfig()
             setupSleepMonitor()
@@ -150,46 +198,35 @@ public final class PomodoroManager {
         projectId: UUID? = nil,
         taskId: UUID? = nil,
         tagIds: [UUID]? = nil,
-        isBillable: Bool? = nil
+        isBillable: Bool? = nil,
+        conflictPolicy: PomodoroSessionCoordinator.ExistingTimerConflictPolicy = .smartDefault
     ) {
         if isPaused {
             resume()
             return
         }
+        if isRunning {
+            return
+        }
 
+        let now = nowProvider()
+        let syncResult = coordinator.handlePomodoroStart(
+            at: now,
+            description: description,
+            projectId: projectId,
+            taskId: taskId,
+            tagIds: tagIds,
+            isBillable: isBillable,
+            conflictPolicy: conflictPolicy
+        )
+
+        self.activeSessionId = syncResult.sessionId
+        self.linkedTimeEntryId = syncResult.linkedEntryId
+        self.lastStopReason = nil
         self.isRunning = true
         self.isPaused = false
-        self.sessionStartTime = Date()
+        self.sessionStartTime = now
         self.accumulatedSeconds = 0
-
-        if sessionType == .work {
-            // Start or sync with active TimerManager work entry (TIMER INTEGRATION)
-            if !timerManager.isRunning {
-                let candidateDesc = (description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let fallbackIntent = focusDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-                let resolvedDesc: String
-                if !candidateDesc.isEmpty {
-                    resolvedDesc = candidateDesc
-                } else if !fallbackIntent.isEmpty {
-                    resolvedDesc = fallbackIntent
-                } else {
-                    resolvedDesc = timerManager.activeEntry?.entryDescription ?? "Pomodoro Session"
-                }
-
-                timerManager.start(
-                    description: resolvedDesc,
-                    projectId: projectId ?? focusProjectId ?? timerManager.retainedProjectId,
-                    taskId: taskId ?? focusTaskId ?? timerManager.retainedTaskId,
-                    tagIds: tagIds ?? (focusTagIds.isEmpty ? timerManager.retainedTagIds : focusTagIds),
-                    isBillable: isBillable ?? (focusProjectId != nil ? focusIsBillable : timerManager.retainedIsBillable)
-                )
-            }
-        } else {
-            // During breaks, ensure TimerManager is NOT tracking productive time
-            if timerManager.isRunning {
-                _ = timerManager.stop()
-            }
-        }
 
         startTickTimer()
         updateTick()
@@ -198,57 +235,95 @@ public final class PomodoroManager {
 
     public func pause() {
         guard isRunning && !isPaused else { return }
+        let now = nowProvider()
+        pauseInternal(at: now)
+        coordinator.handlePaused(origin: .pomodoro, at: now)
+    }
 
+    internal func pauseFromCoordinator(at now: Date) {
+        pauseInternal(at: now)
+    }
+
+    private func pauseInternal(at now: Date) {
+        guard isRunning && !isPaused else { return }
         if let start = sessionStartTime {
-            accumulatedSeconds += max(0, Date().timeIntervalSince(start))
+            accumulatedSeconds += max(0, now.timeIntervalSince(start))
         }
         self.sessionStartTime = nil
         self.isPaused = true
 
         stopTickTimer()
         updateTick()
-
-        // If in work session, pause productive timer
-        if sessionType == .work && timerManager.isRunning && !timerManager.isPaused {
-            timerManager.pause()
-        }
-
         persistState()
     }
 
     public func resume() {
         guard isRunning && isPaused else { return }
+        let now = nowProvider()
+        resumeInternal(at: now)
+        coordinator.handleResumed(origin: .pomodoro, at: now)
+    }
 
-        self.sessionStartTime = Date()
+    internal func resumeFromCoordinator(at now: Date) {
+        resumeInternal(at: now)
+    }
+
+    private func resumeInternal(at now: Date) {
+        guard isRunning && isPaused else { return }
+        self.sessionStartTime = now
         self.isPaused = false
-
-        if sessionType == .work {
-            if timerManager.isPaused {
-                timerManager.resume()
-            } else if !timerManager.isRunning {
-                timerManager.start(description: "Pomodoro Session")
-            }
-        }
 
         startTickTimer()
         updateTick()
         persistState()
     }
 
-    public func skip() {
+    /// Manually stops the current Pomodoro session early (interrupts without completing interval or transitioning to break).
+    /// Synchronizes identically with pressing Stop in the normal timer bar.
+    public func stop() {
+        guard isRunning || isPaused else { return }
+        coordinator.handleManualStop(origin: .pomodoro, at: nowProvider())
+    }
+
+    internal func updateLinkedIdentifiersFromCoordinator(sessionId: UUID?, entryId: UUID?) {
+        self.activeSessionId = sessionId
+        self.linkedTimeEntryId = entryId
+        persistState()
+    }
+
+    internal func interruptFocusSessionFromCoordinator() {
         stopTickTimer()
+        self.isRunning = false
+        self.isPaused = false
+        self.sessionStartTime = nil
+        self.accumulatedSeconds = 0
+        self.activeSessionId = nil
+        self.linkedTimeEntryId = nil
+        self.lastStopReason = .manuallyStopped
+        self.sessionType = .work
+        self.remainingSeconds = workDuration
+        persistState()
+    }
+
+    public func skip() {
+        let now = nowProvider()
+        stopTickTimer()
+        let sid = activeSessionId
+        let lid = linkedTimeEntryId
         sessionStartTime = nil
         accumulatedSeconds = 0
 
         if sessionType == .work {
-            // Complete work session early
-            if timerManager.isRunning {
-                _ = timerManager.stop()
-            }
+            // Explicit skip-to-break finalizes the productive entry once & increments cycle count
+            _ = coordinator.finalizeFocusPhaseForTransition(sessionId: sid, linkedEntryId: lid, at: now)
+            activeSessionId = nil
+            linkedTimeEntryId = nil
+            lastStopReason = .skippedPhase
             completedWorkSessions += 1
             transitionToBreak()
         } else {
-            // Skip break directly into next work session
+            // Skip break directly into next idle work state without creating any TimeEntry
+            lastStopReason = .skippedPhase
             transitionToWork()
         }
 
@@ -256,11 +331,18 @@ public final class PomodoroManager {
     }
 
     public func reset() {
+        if isFocusSessionActive {
+            coordinator.handleManualStop(origin: .pomodoro, at: nowProvider())
+            return
+        }
         stopTickTimer()
         self.isRunning = false
         self.isPaused = false
         self.sessionStartTime = nil
         self.accumulatedSeconds = 0
+        self.activeSessionId = nil
+        self.linkedTimeEntryId = nil
+        self.lastStopReason = .manuallyStopped
         self.sessionType = .work
         self.remainingSeconds = workDuration
 
@@ -268,6 +350,9 @@ public final class PomodoroManager {
     }
 
     public func resetCycle() {
+        if isFocusSessionActive {
+            coordinator.handleManualStop(origin: .pomodoro, at: nowProvider())
+        }
         self.completedWorkSessions = 0
         reset()
     }
@@ -280,10 +365,11 @@ public final class PomodoroManager {
             return
         }
 
+        let now = nowProvider()
         let totalAllowed = currentSessionDuration
         let currentRunElapsed: TimeInterval = {
             guard !isPaused, let start = sessionStartTime else { return 0 }
-            return max(0, Date().timeIntervalSince(start))
+            return max(0, now.timeIntervalSince(start))
         }()
 
         let totalElapsed = accumulatedSeconds + currentRunElapsed
@@ -292,20 +378,37 @@ public final class PomodoroManager {
 
         // Check completion
         if remaining <= 0 {
-            handleSessionCompleted()
+            let completionTime: Date = {
+                guard sessionType == .work, let start = sessionStartTime else { return now }
+                let needed = max(0, totalAllowed - accumulatedSeconds)
+                return min(now, start.addingTimeInterval(needed))
+            }()
+            handleSessionCompleted(at: completionTime)
         }
     }
 
-    private func handleSessionCompleted() {
+    private func handleSessionCompleted(at completionTime: Date) {
         stopTickTimer()
+        let sid = activeSessionId
+        let lid = linkedTimeEntryId
         sessionStartTime = nil
         accumulatedSeconds = 0
 
         if sessionType == .work {
-            // Stop productive work entry
-            if timerManager.isRunning {
-                _ = timerManager.stop()
+            let shouldProceed = coordinator.finalizeFocusPhaseForTransition(
+                sessionId: sid,
+                linkedEntryId: lid,
+                at: completionTime
+            )
+            guard shouldProceed else {
+                activeSessionId = nil
+                linkedTimeEntryId = nil
+                return
             }
+
+            activeSessionId = nil
+            linkedTimeEntryId = nil
+            lastStopReason = .completedNormally
             completedWorkSessions += 1
 
             let isLongBreak = (completedWorkSessions % targetIntervalCount == 0)
@@ -325,6 +428,7 @@ public final class PomodoroManager {
                 start()
             }
         } else {
+            lastStopReason = .completedNormally
             if notificationsEnabled {
                 notificationManager.sendNotification(
                     title: "Break Over! ⚡️",
@@ -383,73 +487,166 @@ public final class PomodoroManager {
 
     private func persistConfig() {
         guard !isInMemory else { return }
-        UserDefaults.standard.set(workDuration, forKey: "pomo_work_duration")
-        UserDefaults.standard.set(shortBreakDuration, forKey: "pomo_short_break_duration")
-        UserDefaults.standard.set(longBreakDuration, forKey: "pomo_long_break_duration")
-        UserDefaults.standard.set(targetIntervalCount, forKey: "pomo_target_interval_count")
-        UserDefaults.standard.set(autoStartBreaks, forKey: "pomo_auto_start_breaks")
-        UserDefaults.standard.set(autoStartFocus, forKey: "pomo_auto_start_focus")
-        UserDefaults.standard.set(countUpMode, forKey: "pomo_count_up_mode")
-        UserDefaults.standard.set(notificationsEnabled, forKey: "pomo_notifications_enabled")
-        UserDefaults.standard.set(soundEnabled, forKey: "pomo_sound_enabled")
+        userDefaults.set(workDuration, forKey: "pomo_work_duration")
+        userDefaults.set(shortBreakDuration, forKey: "pomo_short_break_duration")
+        userDefaults.set(longBreakDuration, forKey: "pomo_long_break_duration")
+        userDefaults.set(targetIntervalCount, forKey: "pomo_target_interval_count")
+        userDefaults.set(autoStartBreaks, forKey: "pomo_auto_start_breaks")
+        userDefaults.set(autoStartFocus, forKey: "pomo_auto_start_focus")
+        userDefaults.set(countUpMode, forKey: "pomo_count_up_mode")
+        userDefaults.set(notificationsEnabled, forKey: "pomo_notifications_enabled")
+        userDefaults.set(soundEnabled, forKey: "pomo_sound_enabled")
     }
 
     private func loadConfig() {
         guard !isInMemory else { return }
-        let defaults = UserDefaults.standard
-        let wd = defaults.double(forKey: "pomo_work_duration")
+        let wd = userDefaults.double(forKey: "pomo_work_duration")
         if wd > 0 { self.workDuration = wd }
 
-        let sbd = defaults.double(forKey: "pomo_short_break_duration")
+        let sbd = userDefaults.double(forKey: "pomo_short_break_duration")
         if sbd > 0 { self.shortBreakDuration = sbd }
 
-        let lbd = defaults.double(forKey: "pomo_long_break_duration")
+        let lbd = userDefaults.double(forKey: "pomo_long_break_duration")
         if lbd > 0 { self.longBreakDuration = lbd }
 
-        let tic = defaults.integer(forKey: "pomo_target_interval_count")
+        let tic = userDefaults.integer(forKey: "pomo_target_interval_count")
         if tic > 0 { self.targetIntervalCount = tic }
 
-        self.autoStartBreaks = defaults.bool(forKey: "pomo_auto_start_breaks")
-        self.autoStartFocus = defaults.bool(forKey: "pomo_auto_start_focus")
-        self.countUpMode = defaults.bool(forKey: "pomo_count_up_mode")
-        if defaults.object(forKey: "pomo_notifications_enabled") != nil {
-            self.notificationsEnabled = defaults.bool(forKey: "pomo_notifications_enabled")
+        self.autoStartBreaks = userDefaults.bool(forKey: "pomo_auto_start_breaks")
+        self.autoStartFocus = userDefaults.bool(forKey: "pomo_auto_start_focus")
+        self.countUpMode = userDefaults.bool(forKey: "pomo_count_up_mode")
+        if userDefaults.object(forKey: "pomo_notifications_enabled") != nil {
+            self.notificationsEnabled = userDefaults.bool(forKey: "pomo_notifications_enabled")
         }
-        if defaults.object(forKey: "pomo_sound_enabled") != nil {
-            self.soundEnabled = defaults.bool(forKey: "pomo_sound_enabled")
+        if userDefaults.object(forKey: "pomo_sound_enabled") != nil {
+            self.soundEnabled = userDefaults.bool(forKey: "pomo_sound_enabled")
         }
     }
 
     private func persistState() {
         guard !isInMemory else { return }
-        UserDefaults.standard.set(isRunning, forKey: "pomo_isRunning")
-        UserDefaults.standard.set(isPaused, forKey: "pomo_isPaused")
-        UserDefaults.standard.set(sessionType.rawValue, forKey: "pomo_sessionType")
-        UserDefaults.standard.set(completedWorkSessions, forKey: "pomo_completedSessions")
-        UserDefaults.standard.set(sessionStartTime?.timeIntervalSince1970 ?? 0, forKey: "pomo_sessionStartTime")
-        UserDefaults.standard.set(accumulatedSeconds, forKey: "pomo_accumulatedSeconds")
+
+        if isRunning || isPaused {
+            let snapshot = PomodoroSessionSnapshot(
+                sessionId: activeSessionId,
+                linkedTimeEntryId: linkedTimeEntryId,
+                sessionType: sessionType.rawValue,
+                isRunning: isRunning,
+                isPaused: isPaused,
+                sessionStartTime: sessionStartTime,
+                accumulatedSeconds: accumulatedSeconds,
+                completedWorkSessions: completedWorkSessions,
+                focusDescription: focusDescription,
+                focusProjectId: focusProjectId,
+                focusTaskId: focusTaskId,
+                focusTagIds: focusTagIds,
+                focusIsBillable: focusIsBillable,
+                workDuration: workDuration
+            )
+            timerManager.store.savePomodoroSessionSnapshot(snapshot)
+        } else {
+            timerManager.store.savePomodoroSessionSnapshot(nil)
+        }
+
+        userDefaults.set(isRunning, forKey: "pomo_isRunning")
+        userDefaults.set(isPaused, forKey: "pomo_isPaused")
+        userDefaults.set(sessionType.rawValue, forKey: "pomo_sessionType")
+        userDefaults.set(completedWorkSessions, forKey: "pomo_completedSessions")
+        userDefaults.set(sessionStartTime?.timeIntervalSince1970 ?? 0, forKey: "pomo_sessionStartTime")
+        userDefaults.set(accumulatedSeconds, forKey: "pomo_accumulatedSeconds")
+        userDefaults.set(activeSessionId?.uuidString, forKey: "pomo_activeSessionId")
+        userDefaults.set(linkedTimeEntryId?.uuidString, forKey: "pomo_linkedTimeEntryId")
     }
 
     private func restoreState() {
         guard !isInMemory else { return }
-        self.isRunning = UserDefaults.standard.bool(forKey: "pomo_isRunning")
-        self.isPaused = UserDefaults.standard.bool(forKey: "pomo_isPaused")
-        self.completedWorkSessions = UserDefaults.standard.integer(forKey: "pomo_completedSessions")
 
-        if let rawType = UserDefaults.standard.string(forKey: "pomo_sessionType"),
-           let st = SessionType(rawValue: rawType) {
-            self.sessionType = st
+        if let snapshot = timerManager.store.activePomodoroSession {
+            if let snapshotWork = snapshot.workDuration, snapshotWork > 0 {
+                self.workDuration = snapshotWork
+            }
+            self.isRunning = snapshot.isRunning
+            self.isPaused = snapshot.isPaused
+            self.completedWorkSessions = snapshot.completedWorkSessions
+            if let st = SessionType(rawValue: snapshot.sessionType) {
+                self.sessionType = st
+            }
+            self.sessionStartTime = snapshot.sessionStartTime
+            self.accumulatedSeconds = snapshot.accumulatedSeconds
+            self.activeSessionId = snapshot.sessionId
+            self.linkedTimeEntryId = snapshot.linkedTimeEntryId
+            self.focusDescription = snapshot.focusDescription
+            self.focusProjectId = snapshot.focusProjectId
+            self.focusTaskId = snapshot.focusTaskId
+            self.focusTagIds = snapshot.focusTagIds
+            self.focusIsBillable = snapshot.focusIsBillable
+        } else {
+            self.completedWorkSessions = userDefaults.integer(forKey: "pomo_completedSessions")
+            if let rawType = userDefaults.string(forKey: "pomo_sessionType"),
+               let st = SessionType(rawValue: rawType) {
+                self.sessionType = st
+            }
+            let wasRunning = userDefaults.bool(forKey: "pomo_isRunning")
+            let wasPaused = userDefaults.bool(forKey: "pomo_isPaused")
+
+            // Only restore legacy UserDefaults work session if an uncompleted linked/matching entry still exists
+            if wasRunning || wasPaused {
+                if self.sessionType != .work || timerManager.activeEntry != nil {
+                    self.isRunning = wasRunning
+                    self.isPaused = wasPaused
+                    let startEpoch = userDefaults.double(forKey: "pomo_sessionStartTime")
+                    self.sessionStartTime = startEpoch > 0 ? Date(timeIntervalSince1970: startEpoch) : nil
+                    self.accumulatedSeconds = userDefaults.double(forKey: "pomo_accumulatedSeconds")
+                    if let sidStr = userDefaults.string(forKey: "pomo_activeSessionId") {
+                        self.activeSessionId = UUID(uuidString: sidStr)
+                    }
+                    if let lidStr = userDefaults.string(forKey: "pomo_linkedTimeEntryId") {
+                        self.linkedTimeEntryId = UUID(uuidString: lidStr)
+                    }
+                } else {
+                    self.isRunning = false
+                    self.isPaused = false
+                    self.sessionStartTime = nil
+                    self.accumulatedSeconds = 0
+                }
+            }
         }
 
-        let startEpoch = UserDefaults.standard.double(forKey: "pomo_sessionStartTime")
-        if startEpoch > 0 {
-            self.sessionStartTime = Date(timeIntervalSince1970: startEpoch)
+        // Verify work-session consistency across restart so we never orphan or duplicate entries
+        if (isRunning || isPaused) && sessionType == .work {
+            if let active = timerManager.activeEntry {
+                let idMatch = (linkedTimeEntryId == active.id)
+                    || (activeSessionId != nil && active.pomodoroSessionId == activeSessionId)
+                    || (active.pomodoroSessionId == nil && linkedTimeEntryId == nil)
+                if idMatch {
+                    if self.activeSessionId == nil {
+                        self.activeSessionId = active.pomodoroSessionId ?? UUID()
+                    }
+                    if active.pomodoroSessionId != self.activeSessionId {
+                        active.pomodoroSessionId = self.activeSessionId
+                        timerManager.persistActiveEntryUpdate()
+                    }
+                    self.linkedTimeEntryId = active.id
+                    if timerManager.isPaused && !self.isPaused {
+                        self.isPaused = true
+                        self.sessionStartTime = nil
+                    } else if !timerManager.isPaused && self.isPaused {
+                        timerManager.pauseFromCoordinator(at: nowProvider())
+                    }
+                } else {
+                    interruptFocusSessionFromCoordinator()
+                    return
+                }
+            } else {
+                // Linked entry already stopped/deleted before relaunch -> clear stale work session cleanly
+                interruptFocusSessionFromCoordinator()
+                return
+            }
         }
-        self.accumulatedSeconds = UserDefaults.standard.double(forKey: "pomo_accumulatedSeconds")
 
         if isRunning {
             updateTick()
-            if !isPaused {
+            if isRunning && !isPaused {
                 startTickTimer()
             }
         } else {

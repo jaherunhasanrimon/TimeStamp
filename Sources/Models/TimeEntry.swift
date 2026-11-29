@@ -14,7 +14,8 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         lhs.taskId == rhs.taskId &&
         lhs.tagIds == rhs.tagIds &&
         lhs.isBillable == rhs.isBillable &&
-        lhs.isFavorite == rhs.isFavorite
+        lhs.isFavorite == rhs.isFavorite &&
+        lhs.pomodoroSessionId == rhs.pomodoroSessionId
     }
     public let id: UUID
     public var entryDescription: String
@@ -29,6 +30,7 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
     public var tagIds: [UUID]
     public var isBillable: Bool
     public var isFavorite: Bool
+    public var pomodoroSessionId: UUID?
 
     public var isRunning: Bool {
         endDate == nil && !isPaused
@@ -61,7 +63,8 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         taskId: UUID? = nil,
         tagIds: [UUID] = [],
         isBillable: Bool = false,
-        isFavorite: Bool = false
+        isFavorite: Bool = false,
+        pomodoroSessionId: UUID? = nil
     ) {
         self.id = id
         self.entryDescription = entryDescription
@@ -76,6 +79,7 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         self.tagIds = tagIds
         self.isBillable = isBillable
         self.isFavorite = isFavorite
+        self.pomodoroSessionId = pomodoroSessionId
     }
 
     enum CodingKeys: String, CodingKey {
@@ -92,6 +96,7 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         case tagIds
         case isBillable
         case isFavorite
+        case pomodoroSessionId
     }
 
     public init(from decoder: Decoder) throws {
@@ -109,6 +114,7 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         self.tagIds = try container.decodeIfPresent([UUID].self, forKey: .tagIds) ?? []
         self.isBillable = try container.decodeIfPresent(Bool.self, forKey: .isBillable) ?? false
         self.isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        self.pomodoroSessionId = try container.decodeIfPresent(UUID.self, forKey: .pomodoroSessionId)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -126,5 +132,6 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         try container.encode(tagIds, forKey: .tagIds)
         try container.encode(isBillable, forKey: .isBillable)
         try container.encode(isFavorite, forKey: .isFavorite)
+        try container.encodeIfPresent(pomodoroSessionId, forKey: .pomodoroSessionId)
     }
 }

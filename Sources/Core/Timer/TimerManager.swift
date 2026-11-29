@@ -22,18 +22,26 @@ public final class TimerManager {
     public var retainedTagIds: [UUID] = []
     public var retainedIsBillable: Bool = false
 
-    private let store: PersistenceStore
+    public let store: PersistenceStore
     public var isInMemoryStore: Bool { store.isInMemory }
     private var sleepMonitor: SleepWakeMonitor?
     private var tickTimer: Timer?
+    private let nowProvider: () -> Date
+
+    /// Weak reference to the bidirectional Pomodoro session coordinator (prevents retain cycles).
+    public weak var pomodoroCoordinator: PomodoroSessionCoordinator?
 
     /// Optional callback invoked whenever a timer session starts or resumes.
-    /// Set by `IdleDetectionManager` after both singletons are initialised to
-    /// break the initialisation cycle (D-IDLE-01).
+    /// Set by `IdleDetectionManager` to establish an idle-detection baseline without
+    /// introducing a singleton initialisation cycle (D-IDLE-01).
     public var onTimerSessionStarted: ((Date) -> Void)?
 
-    public init(store: PersistenceStore) {
+    /// Optional callback invoked whenever the active timer stops or is discarded.
+    public var onTimerSessionEnded: (() -> Void)?
+
+    public init(store: PersistenceStore, nowProvider: @escaping () -> Date = { Date() }) {
         self.store = store
+        self.nowProvider = nowProvider
         setupSleepMonitor()
         restoreActiveSession()
         applyDefaultProjectIfIdle()
@@ -81,21 +89,76 @@ public final class TimerManager {
         tagIds: [UUID] = [],
         isBillable: Bool = false
     ) {
-        // If a timer is already running, stop it first to prevent collisions (D-10)
+        let now = nowProvider()
+        // If a timer is already running (including a Pomodoro focus session), stop it cleanly first (D-10)
         if activeEntry != nil {
             _ = stop()
         }
 
-        let entry = TimeEntry(
-            entryDescription: description,
-            startDate: Date(),
-            endDate: nil,
-            accumulatedDuration: 0,
-            isPaused: false,
+        _ = startEntryInternal(
+            description: description,
             projectId: projectId,
             taskId: taskId,
             tagIds: tagIds,
-            isBillable: isBillable
+            isBillable: isBillable,
+            pomodoroSessionId: nil,
+            at: now
+        )
+    }
+
+    @discardableResult
+    internal func startFromCoordinator(
+        description: String,
+        projectId: UUID?,
+        taskId: UUID?,
+        tagIds: [UUID],
+        isBillable: Bool,
+        pomodoroSessionId: UUID?,
+        at now: Date
+    ) -> TimeEntry {
+        if activeEntry != nil {
+            _ = stopInternal(at: now, notifyCoordinator: false)
+        }
+        return startEntryInternal(
+            description: description,
+            projectId: projectId,
+            taskId: taskId,
+            tagIds: tagIds,
+            isBillable: isBillable,
+            pomodoroSessionId: pomodoroSessionId,
+            at: now
+        )
+    }
+
+    internal func persistActiveEntryUpdate() {
+        guard let active = activeEntry else { return }
+        active.updatedAt = nowProvider()
+        store.saveTimeEntry(active)
+    }
+
+    @discardableResult
+    private func startEntryInternal(
+        description: String,
+        projectId: UUID?,
+        taskId: UUID?,
+        tagIds: [UUID],
+        isBillable: Bool,
+        pomodoroSessionId: UUID?,
+        at now: Date
+    ) -> TimeEntry {
+        let entry = TimeEntry(
+            entryDescription: description,
+            startDate: now,
+            endDate: nil,
+            accumulatedDuration: 0,
+            isPaused: false,
+            createdAt: now,
+            updatedAt: now,
+            projectId: projectId,
+            taskId: taskId,
+            tagIds: tagIds,
+            isBillable: isBillable,
+            pomodoroSessionId: pomodoroSessionId
         )
 
         self.activeEntry = entry
@@ -109,13 +172,22 @@ public final class TimerManager {
         updateTick()
         startTickTimer()
         onTimerSessionStarted?(entry.startDate)
+        return entry
     }
 
     /// Pauses an active timer without losing accumulated duration (TIMER-02)
     public func pause() {
+        let now = nowProvider()
+        pauseInternal(at: now, notifyCoordinator: true)
+    }
+
+    internal func pauseFromCoordinator(at now: Date) {
+        pauseInternal(at: now, notifyCoordinator: false)
+    }
+
+    private func pauseInternal(at now: Date, notifyCoordinator: Bool) {
         guard let entry = activeEntry, !isPaused else { return }
 
-        let now = Date()
         let elapsedSinceStart = max(0, now.timeIntervalSince(entry.startDate))
         entry.accumulatedDuration += elapsedSinceStart
         entry.isPaused = true
@@ -125,13 +197,25 @@ public final class TimerManager {
         stopTickTimer()
         updateTick()
         store.saveTimeEntry(entry)
+
+        if notifyCoordinator {
+            pomodoroCoordinator?.handlePaused(origin: .normalTimer, at: now)
+        }
     }
 
     /// Resumes a paused timer session (TIMER-02)
     public func resume() {
+        let now = nowProvider()
+        resumeInternal(at: now, notifyCoordinator: true)
+    }
+
+    internal func resumeFromCoordinator(at now: Date) {
+        resumeInternal(at: now, notifyCoordinator: false)
+    }
+
+    private func resumeInternal(at now: Date, notifyCoordinator: Bool) {
         guard let entry = activeEntry, isPaused else { return }
 
-        let now = Date()
         entry.startDate = now
         entry.isPaused = false
         entry.updatedAt = now
@@ -142,16 +226,29 @@ public final class TimerManager {
         store.saveTimeEntry(entry)
         // Notify idle detection so idle readings before this resume are ignored (D-IDLE-01)
         onTimerSessionStarted?(now)
+
+        if notifyCoordinator {
+            pomodoroCoordinator?.handleResumed(origin: .normalTimer, at: now)
+        }
     }
 
     /// Stops the timer and saves the completed TimeEntry (TIMER-03)
     @discardableResult
     public func stop() -> TimeEntry? {
+        return stopInternal(at: nowProvider(), notifyCoordinator: true)
+    }
+
+    @discardableResult
+    internal func stopFromCoordinator(at now: Date) -> TimeEntry? {
+        return stopInternal(at: now, notifyCoordinator: false)
+    }
+
+    @discardableResult
+    private func stopInternal(at now: Date, notifyCoordinator: Bool) -> TimeEntry? {
         guard let entry = activeEntry else { return nil }
 
         stopTickTimer()
 
-        let now = Date()
         if !isPaused {
             let session = max(0, now.timeIntervalSince(entry.startDate))
             entry.accumulatedDuration += session
@@ -175,6 +272,11 @@ public final class TimerManager {
         self.currentDuration = 0
         self.formattedDuration = "00:00:00"
         self.compactFormattedDuration = "0:00:00"
+        onTimerSessionEnded?()
+
+        if notifyCoordinator {
+            pomodoroCoordinator?.handleManualStop(origin: .normalTimer, at: now, stoppedEntry: completed)
+        }
 
         return completed
     }
@@ -191,6 +293,8 @@ public final class TimerManager {
         self.currentDuration = 0
         self.formattedDuration = "00:00:00"
         self.compactFormattedDuration = "0:00:00"
+        onTimerSessionEnded?()
+        pomodoroCoordinator?.handleTimerDiscarded(discardedEntry: entry)
     }
 
     /// Continues tracking from a past entry with seamless auto-switch (TIMER-04, D-09, D-10, D-11, D-12)
@@ -232,7 +336,7 @@ public final class TimerManager {
                 startTickTimer()
                 // Baseline idle detection from "now" on launch so stale HID readings before
                 // the user launched the app do not trigger an immediate idle sheet (D-IDLE-01)
-                onTimerSessionStarted?(Date())
+                onTimerSessionStarted?(nowProvider())
             }
         }
     }
@@ -268,7 +372,8 @@ public final class TimerManager {
             startDate: entry.startDate,
             endDate: entry.endDate,
             accumulatedDuration: entry.accumulatedDuration,
-            isPaused: isPaused
+            isPaused: isPaused,
+            now: nowProvider()
         )
 
         self.currentDuration = duration
