@@ -22,6 +22,9 @@ public struct DashboardView: View {
                 }
 
                 if store.timeEntries.isEmpty {
+                    if !store.orderedGoals.isEmpty {
+                        GoalsCardView()
+                    }
                     TogglEmptyStateView(
                         style: .binoculars(
                             title: "No Activity Tracked",
@@ -39,6 +42,10 @@ public struct DashboardView: View {
 
                             WeeklyActivityChartView()
                                 .frame(maxWidth: .infinity)
+                        }
+
+                        if !store.orderedGoals.isEmpty {
+                            GoalsCardView()
                         }
 
                         // Bottom Section: Recent Activity List

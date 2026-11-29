@@ -157,14 +157,29 @@ public struct EntriesListView: View {
 
                 // List Content (CompactTrackerView wraps us in its own ScrollView)
                 if filteredEntries.isEmpty {
-                    emptyStateView
+                    if !isCompact && !store.orderedGoals.isEmpty {
+                        ScrollView {
+                            VStack(spacing: AppSpacing.md) {
+                                GoalsCardView()
+                                emptyStateView
+                            }
+                            .padding(AppSpacing.lg)
+                        }
+                    } else {
+                        emptyStateView
+                    }
                 } else if isCompact {
                     dayGroupsStack
                         .padding(.top, 4)
                 } else {
                     ScrollView {
-                        dayGroupsStack
-                            .padding(AppSpacing.lg)
+                        VStack(spacing: AppSpacing.md) {
+                            if !store.orderedGoals.isEmpty {
+                                GoalsCardView()
+                            }
+                            dayGroupsStack
+                        }
+                        .padding(AppSpacing.lg)
                     }
                 }
             }

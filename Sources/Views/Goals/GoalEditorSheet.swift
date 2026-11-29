@@ -17,6 +17,7 @@ public struct GoalEditorSheet: View {
     @State private var title: String = ""
     @State private var targetType: GoalTargetType = .atLeast
     @State private var cadence: GoalCadence = .daily
+    @State private var selectedWeekdays: Set<Int> = Set(1...7)
     @State private var targetHoursText: String = "1"
     @State private var selectedProjectIds: [UUID] = []
     @State private var selectedClientId: UUID? = nil
@@ -36,6 +37,16 @@ public struct GoalEditorSheet: View {
     private let availableIcons = [
         "target", "flame.fill", "book.fill", "desktopcomputer",
         "hammer.fill", "star.fill", "bolt.fill", "checkmark.seal.fill"
+    ]
+
+    private let weekdayPills: [(id: Int, short: String, name: String)] = [
+        (2, "M", "Monday"),
+        (3, "T", "Tuesday"),
+        (4, "W", "Wednesday"),
+        (5, "T", "Thursday"),
+        (6, "F", "Friday"),
+        (7, "S", "Saturday"),
+        (1, "S", "Sunday")
     ]
 
     public init(mode: Mode = .create) {
@@ -61,6 +72,7 @@ public struct GoalEditorSheet: View {
             targetDuration: draftTargetDuration,
             targetType: targetType,
             cadence: cadence,
+            selectedWeekdays: cadence == .weekly ? Array(selectedWeekdays) : [],
             projectId: selectedProjectIds.first,
             projectIds: selectedProjectIds,
             clientId: selectedClientId,
@@ -333,6 +345,59 @@ public struct GoalEditorSheet: View {
                             .labelsHidden()
                             .frame(maxWidth: .infinity)
                         }
+
+                        if cadence == .weekly {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("ACTIVE DAYS IN WEEK")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button(selectedWeekdays.count == 7 ? "Weekdays only" : "All 7 days") {
+                                        if selectedWeekdays.count == 7 {
+                                            selectedWeekdays = [2, 3, 4, 5, 6]
+                                        } else {
+                                            selectedWeekdays = Set(1...7)
+                                        }
+                                    }
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(AppColors.togglMagenta)
+                                    .buttonStyle(.plain)
+                                }
+
+                                HStack(spacing: 6) {
+                                    ForEach(weekdayPills, id: \.id) { day in
+                                        let isOn = selectedWeekdays.contains(day.id)
+                                        Button {
+                                            if isOn {
+                                                // Prevent empty weekly selection (at least 1 day must stay active)
+                                                if selectedWeekdays.count > 1 {
+                                                    selectedWeekdays.remove(day.id)
+                                                }
+                                            } else {
+                                                selectedWeekdays.insert(day.id)
+                                            }
+                                        } label: {
+                                            Text(day.short)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(isOn ? Color.white : Color.secondary)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 5)
+                                                .background(isOn ? AppColors.togglMagenta : AppColors.insetBackground)
+                                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 6)
+                                                        .stroke(isOn ? AppColors.togglMagenta : AppColors.border, lineWidth: 1)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Count \(day.name) entries toward weekly target")
+                                        .accessibilityLabel("\(day.name), \(isOn ? "selected" : "excluded")")
+                                    }
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
                     }
 
                     // 4. UNTIL section
@@ -440,23 +505,48 @@ public struct GoalEditorSheet: View {
             // Footer Actions
             HStack {
                 if case .edit(let existingGoal) = mode {
-                    Button(role: .destructive) {
-                        store.deleteGoal(id: existingGoal.id)
-                        dismiss()
-                    } label: {
-                        Text("Delete")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AppColors.destructive)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(AppColors.insetBackground)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(AppColors.destructive.opacity(0.35), lineWidth: 1)
-                            )
+                    HStack(spacing: 8) {
+                        Button(role: .destructive) {
+                            store.deleteGoal(id: existingGoal.id)
+                            dismiss()
+                        } label: {
+                            Text("Delete")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AppColors.destructive)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(AppColors.insetBackground)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(AppColors.destructive.opacity(0.35), lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            if existingGoal.isArchived {
+                                store.unarchiveGoal(id: existingGoal.id)
+                            } else {
+                                store.archiveGoal(id: existingGoal.id)
+                            }
+                            dismiss()
+                        } label: {
+                            Text(existingGoal.isArchived ? "Restore" : "Archive")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(AppColors.insetBackground)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(AppColors.border, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(existingGoal.isArchived ? "Restore goal to active list" : "Archive goal while preserving streak history")
                     }
-                    .buttonStyle(.plain)
                 } else {
                     Button("Cancel") { dismiss() }
                         .buttonStyle(.plain)
@@ -491,6 +581,7 @@ public struct GoalEditorSheet: View {
                 title = existingGoal.title
                 targetType = existingGoal.targetType
                 cadence = existingGoal.cadence
+                selectedWeekdays = existingGoal.effectiveSelectedWeekdays
                 let hrs = existingGoal.targetDuration / 3600.0
                 targetHoursText = hrs.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(hrs))" : String(format: "%.2g", hrs)
                 selectedProjectIds = existingGoal.effectiveProjectIds
@@ -633,6 +724,8 @@ public struct GoalEditorSheet: View {
 
         let resolvedEnd: Date? = hasNoEndDate ? nil : endDate
 
+        let normalizedDays = cadence == .weekly ? Goal.normalizeSelectedWeekdays(Array(selectedWeekdays)) : []
+
         switch mode {
         case .create:
             let goal = Goal(
@@ -640,6 +733,7 @@ public struct GoalEditorSheet: View {
                 targetDuration: draftTargetDuration,
                 targetType: targetType,
                 cadence: cadence,
+                selectedWeekdays: normalizedDays,
                 projectId: selectedProjectIds.first,
                 projectIds: selectedProjectIds,
                 clientId: selectedClientId,
@@ -657,6 +751,7 @@ public struct GoalEditorSheet: View {
             existing.targetDuration = draftTargetDuration
             existing.targetType = targetType
             existing.cadence = cadence
+            existing.selectedWeekdays = normalizedDays
             existing.projectIds = selectedProjectIds
             existing.projectId = selectedProjectIds.first
             existing.clientId = selectedClientId
