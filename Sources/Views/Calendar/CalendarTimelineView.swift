@@ -24,7 +24,11 @@ public struct CalendarTimelineView: View {
     @State private var draftToCreate: CalendarSlotDraft? = nil
     @State private var calendarService = AppleCalendarService.shared
 
-    public init() {}
+    public let isCompact: Bool
+
+    public init(isCompact: Bool = false) {
+        self.isCompact = isCompact
+    }
 
     private var weekStartDate: Date {
         DateHelper.startOfWeek(for: selectedDate)
@@ -69,99 +73,11 @@ public struct CalendarTimelineView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Toolbar Header
-            HStack(spacing: AppSpacing.md) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(dateRangeTitle)
-                        .font(AppTypography.heading)
-                        .foregroundStyle(.primary)
-
-                    HStack(spacing: 8) {
-                        Text("Total: \(TimeCalculator.formatCompactDuration(totalSelectedDuration))")
-                            .font(AppTypography.caption)
-                            .foregroundStyle(.secondary)
-                        Text("• Double-click empty slot to create • Drag blocks to move/resize")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary.opacity(0.8))
-                    }
-                }
-
-                Spacer()
-
-                // Snap Interval Selector
-                Picker("Snap", selection: $snapMinutes) {
-                    Text("1m snap").tag(1)
-                    Text("5m snap").tag(5)
-                    Text("15m snap").tag(15)
-                    Text("30m snap").tag(30)
-                }
-                .labelsHidden()
-                .frame(width: 96)
-                .help("Snap increment when dragging or creating calendar blocks")
-
-                // Opt-in Apple Calendar Overlay Toggle
-                Button {
-                    showAppleCalendarOverlay.toggle()
-                    if showAppleCalendarOverlay {
-                        _Concurrency.Task {
-                            await calendarService.requestAccessAndLoad(from: weekStartDate, to: weekEndDate)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: showAppleCalendarOverlay ? "calendar.badge.checkmark" : "calendar")
-                            .font(.system(size: 11))
-                        Text("Apple Cal")
-                            .font(AppTypography.caption)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(showAppleCalendarOverlay ? AppColors.togglMagenta.opacity(0.16) : Color.secondary.opacity(0.1))
-                    .foregroundStyle(showAppleCalendarOverlay ? AppColors.togglMagenta : Color.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help("Overlay local macOS Apple Calendar events (read-only). Google/Outlook require external OAuth.")
-
-                // Navigation Controls: < Today >
-                HStack(spacing: 4) {
-                    Button { stepDate(by: -1) } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 26, height: 26)
-                    }
-                    .buttonStyle(.plain)
-                    .background(Color.secondary.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-
-                    Button("Today") {
-                        selectedDate = Date()
-                        refreshOverlayIfEnabled()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Button { stepDate(by: 1) } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 26, height: 26)
-                    }
-                    .buttonStyle(.plain)
-                    .background(Color.secondary.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                }
-
-                // Segmented Picker [Day | Week]
-                Picker("", selection: $selectedMode) {
-                    ForEach(CalendarViewMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 140)
+            if isCompact {
+                compactToolbarHeader
+            } else {
+                fullToolbarHeader
             }
-            .padding(.horizontal, AppSpacing.lg)
-            .padding(.vertical, AppSpacing.md)
 
             Divider()
 
@@ -223,6 +139,140 @@ public struct CalendarTimelineView: View {
     private func refreshOverlayIfEnabled() {
         guard showAppleCalendarOverlay else { return }
         calendarService.loadEvents(from: weekStartDate, to: weekEndDate)
+    }
+
+    @ViewBuilder
+    private var fullToolbarHeader: some View {
+        HStack(spacing: AppSpacing.md) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(dateRangeTitle)
+                    .font(AppTypography.heading)
+                    .foregroundStyle(.primary)
+
+                HStack(spacing: 8) {
+                    Text("Total: \(TimeCalculator.formatCompactDuration(totalSelectedDuration))")
+                        .font(AppTypography.caption)
+                        .foregroundStyle(.secondary)
+                    Text("• Double-click empty slot to create • Drag blocks to move/resize")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary.opacity(0.8))
+                }
+            }
+
+            Spacer()
+
+            snapPicker
+            appleCalButton
+            navControls
+            modePicker
+                .frame(width: 140)
+        }
+        .padding(.horizontal, AppSpacing.lg)
+        .padding(.vertical, AppSpacing.md)
+    }
+
+    @ViewBuilder
+    private var compactToolbarHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(dateRangeTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("Total: \(TimeCalculator.formatCompactDuration(totalSelectedDuration))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                navControls
+            }
+
+            HStack(spacing: 8) {
+                modePicker
+                    .frame(width: 110)
+                Spacer()
+                snapPicker
+                appleCalButton
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 8)
+    }
+
+    private var snapPicker: some View {
+        Picker("Snap", selection: $snapMinutes) {
+            Text("1m snap").tag(1)
+            Text("5m snap").tag(5)
+            Text("15m snap").tag(15)
+            Text("30m snap").tag(30)
+        }
+        .labelsHidden()
+        .frame(width: 90)
+        .help("Snap increment when dragging or creating calendar blocks")
+    }
+
+    private var appleCalButton: some View {
+        Button {
+            showAppleCalendarOverlay.toggle()
+            if showAppleCalendarOverlay {
+                _Concurrency.Task {
+                    await calendarService.requestAccessAndLoad(from: weekStartDate, to: weekEndDate)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: showAppleCalendarOverlay ? "calendar.badge.checkmark" : "calendar")
+                    .font(.system(size: 11))
+                Text("Apple Cal")
+                    .font(AppTypography.caption)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(showAppleCalendarOverlay ? AppColors.togglMagenta.opacity(0.16) : Color.secondary.opacity(0.1))
+            .foregroundStyle(showAppleCalendarOverlay ? AppColors.togglMagenta : Color.primary)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .help("Overlay local macOS Apple Calendar events (read-only). Google/Outlook require external OAuth.")
+    }
+
+    private var navControls: some View {
+        HStack(spacing: 4) {
+            Button { stepDate(by: -1) } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .background(Color.secondary.opacity(0.1))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            Button("Today") {
+                selectedDate = Date()
+                refreshOverlayIfEnabled()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button { stepDate(by: 1) } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .background(Color.secondary.opacity(0.1))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+    }
+
+    private var modePicker: some View {
+        Picker("", selection: $selectedMode) {
+            ForEach(CalendarViewMode.allCases) { mode in
+                Text(mode.rawValue).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
     }
 }
 

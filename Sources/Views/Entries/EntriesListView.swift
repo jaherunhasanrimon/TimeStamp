@@ -237,13 +237,15 @@ public struct EntriesListView: View {
                 Text("Time Entries")
                     .font(AppTypography.heading)
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: true, vertical: false)
 
                 Text("\(filteredEntries.count) logged sessions\(currentFilter != .none || !searchText.isEmpty ? " (filtered)" : "")")
                     .font(AppTypography.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             // Search Bar
             HStack(spacing: 6) {
@@ -266,7 +268,7 @@ public struct EntriesListView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .frame(width: 190)
+            .frame(minWidth: 130, idealWidth: 185, maxWidth: 220)
             .background(AppColors.insetBackground)
             .clipShape(RoundedRectangle(cornerRadius: AppSpacing.radiusSmall))
             .overlay(
@@ -286,6 +288,7 @@ public struct EntriesListView: View {
                     Text("Group")
                         .font(AppTypography.label)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(groupSimilarEntries ? AppColors.togglMagenta.opacity(0.14) : AppColors.secondaryCardBackground)
@@ -296,6 +299,7 @@ public struct EntriesListView: View {
             .help("Group similar time entries on the same day")
 
             filterMenu
+                .fixedSize(horizontal: true, vertical: false)
 
             Button {
                 isLogSheetPresented = true
@@ -305,6 +309,7 @@ public struct EntriesListView: View {
                     Text("Log Time")
                 }
                 .font(AppTypography.label)
+                .fixedSize(horizontal: true, vertical: false)
             }
             .buttonStyle(.borderedProminent)
             .tint(AppColors.brandAccent)
