@@ -88,14 +88,15 @@ public struct CompactTrackerView: View {
                     if selectedMode == .list {
                         EntriesListView(filter: $entryFilter, isCompact: true)
                     } else {
-                        CalendarTimelineView()
+                        CalendarTimelineView(isCompact: true)
                     }
                 }
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)
             }
         }
-        .frame(minWidth: 400, idealWidth: 460, maxWidth: 600)
+        .frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AppColors.background)
     }
 }

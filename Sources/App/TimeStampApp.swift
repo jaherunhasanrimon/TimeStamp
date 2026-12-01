@@ -44,6 +44,7 @@ struct TimeStampApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 460, height: 720)
         .handlesExternalEvents(matching: Set(arrayLiteral: "*"))
         .commands {
             CommandGroup(replacing: .appSettings) {
@@ -166,8 +167,11 @@ private struct RootWorkspaceContainer: View {
 
     @AppStorage("goalCelebrationsEnabled") private var goalCelebrationsEnabled: Bool = true
     @AppStorage("notificationsEnabled") private var notificationsEnabled: Bool = true
+    @AppStorage("appTheme") private var appTheme: String = "system"
+    @Environment(\.colorScheme) private var colorScheme
     @State private var activeCelebration: GoalCelebrationPayload? = nil
     @State private var celebrationDismissTask: _Concurrency.Task<Void, Never>? = nil
+    @State private var windowController = WorkspaceWindowController()
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -182,24 +186,25 @@ private struct RootWorkspaceContainer: View {
                         DetailContainerView(destination: $selectedDestination)
                     }
                     .frame(
-                        minWidth: 800,
-                        idealWidth: 1080,
-                        minHeight: 580,
-                        idealHeight: 740
+                        minWidth: WorkspaceWindowMetrics.fullMinContentSize.width,
+                        maxWidth: .infinity,
+                        minHeight: WorkspaceWindowMetrics.fullMinContentSize.height,
+                        maxHeight: .infinity
                     )
                 } else {
                     CompactTrackerView(
                         onExpandToWorkspace: { isFullWorkspace = true }
                     )
                     .frame(
-                        minWidth: 400,
-                        idealWidth: 460,
-                        maxWidth: 600,
-                        minHeight: 520,
-                        idealHeight: 720
+                        minWidth: WorkspaceWindowMetrics.compactMinContentSize.width,
+                        maxWidth: .infinity,
+                        minHeight: WorkspaceWindowMetrics.compactMinContentSize.height,
+                        maxHeight: .infinity,
+                        alignment: .top
                     )
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let payload = activeCelebration {
                 GoalCelebrationBannerView(
@@ -219,6 +224,16 @@ private struct RootWorkspaceContainer: View {
                 .zIndex(90)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppColors.background)
+        .background(
+            WorkspaceWindowAccessor(
+                isFullWorkspace: isFullWorkspace,
+                colorScheme: colorScheme,
+                appTheme: appTheme,
+                controller: windowController
+            )
+        )
         .onAppear {
             SystemIntegrationManager.shared.applyDockIconPolicy()
         }
