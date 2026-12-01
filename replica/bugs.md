@@ -104,3 +104,23 @@ All identified issues have been fixed and regression-tested. Release build is ve
   - **TEST B — Stop from Top Timer: PASS** (Clicking the red Stop button in the main timer bar stopped Pomodoro simultaneously and saved the linked `TimeEntry`).
   - **TEST C — Stop from Pomodoro: PASS** (Clicking Stop inside the Pomodoro interface stopped the normal timer simultaneously and saved the linked `TimeEntry`).
 - **Status:** **RESOLVED**
+
+### BUG-10 — Wide Left & Right Empty Gutters in Compact Tracker (`NSWindow` & Centered `maxWidth` Layout Defect)
+- **Found During:** Real macOS testing when switching from Full Workspace (`800×867`) to Compact Tracker (2026-11-30).
+- **Severity:** High (Unusable wasted screen real estate & non-compact desktop footprint)
+- **Symptoms:**
+  1. Switching from Full Workspace to Compact Tracker left the outer `NSWindow` at Full Workspace width (`800+ pt`) instead of shrinking to a Compact Tracker window (`460×720`).
+  2. `CompactTrackerView` appeared centered in the middle of the window with blank dark margins (~100pt each) on both the left and right edges, and persisted stale `"NSWindow Frame main-AppWindow-1"` across transitions/restarts.
+  3. At the `800pt` minimum Full Workspace width, `EntriesListView.fullToolbarHeader` wrapped `"Time Entries"`, `"Group"`, `"Filter"`, and `"+ Log Time"` awkwardly; `CalendarTimelineView` used a wide single-row toolbar unsuitable for compact widths.
+- **Root Cause:**
+  - `CompactTrackerView.swift` (`maxWidth: 600`) and `TimeStampApp.swift` (`RootWorkspaceContainer`, `maxWidth: 600` inside a centered `ZStack`) constrained the SwiftUI hierarchy horizontally inside a larger window.
+  - `TimeStampApp` had no AppKit `NSWindow` coordinator to adjust window frame, min/max bounds, and independent per-mode remembered sizes across `isFullWorkspace` transitions or overcome Cocoa frame restoration / `NavigationSplitView` width retention.
+- **Fix Implemented:**
+  - Created [`Sources/App/WorkspaceWindowController.swift`](Sources/App/WorkspaceWindowController.swift) with pure `WorkspaceWindowMetrics` (`460×720` Compact default, `390...640` compact width range, `1080×740` Full Workspace default, `minWidth: 800`, top-left anchored `targetOuterFrame` with visible screen clamping), `@MainActor WorkspaceWindowController` (`isRestorable = false`, reentrancy-safe `didBecomeKeyNotification` + `didEndLiveResizeNotification`, independent `ts_compactContentWidth/Height` & `ts_fullContentWidth/Height` persistence, delayed verification settle), and `WorkspaceWindowAccessor`.
+  - Removed `maxWidth: 600` constraints in [`Sources/Views/Tracker/CompactTrackerView.swift`](Sources/Views/Tracker/CompactTrackerView.swift) and [`Sources/App/TimeStampApp.swift`](Sources/App/TimeStampApp.swift) so Compact Tracker stretches fluidly to fill 100% of the Compact `NSWindow` width.
+  - Added compact 2-row toolbar (`isCompact: true`) in [`Sources/Views/Calendar/CalendarTimelineView.swift`](Sources/Views/Calendar/CalendarTimelineView.swift) and prevented toolbar wrapping at `800pt` in [`Sources/Views/Entries/EntriesListView.swift`](Sources/Views/Entries/EntriesListView.swift).
+- **Automated Regression Suite:** Added `Tests/WindowLayoutTests.swift` (`WindowLayoutMetrics` sizing & 0.0pt drift across 20 live `NSWindow` Compact↔Full toggles, manual resize persistence, screen clamping, and `NSHostingView` 100% width fill at `390pt`/`460pt`/`600pt`). `./scripts/run-qa-tests.sh` -> **181/181 tests across 29 suites passed** (`0.414s`).
+- **Live macOS & Visual Verification (`TimeStamp.app` Release Build, 2026-11-30):**
+  - Replaced inherited `800×867` autosave frame -> launched live `TimeStamp.app` in Compact Tracker at **`460×720`** (`CGWindowListCopyWindowInfo` + `screencapture`: `compact_after_dark.png`), switched to Full Workspace at **`1080×740`** (`workspace_after_dark.png`), and returned to Compact Tracker at **`460×720`**.
+  - Verified Light Mode (`460×720`, `compact_after_light.png`), widened Compact (`560×720`, `compact_after_resized_560_dark.png`), and Compact Calendar (`460×720`, `compact_after_calendar_dark.png`) edge-to-edge fills.
+- **Status:** **RESOLVED**
