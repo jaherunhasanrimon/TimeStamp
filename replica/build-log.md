@@ -234,3 +234,61 @@ Rebuilt `TimeStamp.app` from clean release target.
   - **TEST B — Stop from Top Timer: PASS** (Red Stop button in the main timer bar stopped Pomodoro simultaneously and saved the linked time entry).
   - **TEST C — Stop from Pomodoro: PASS** (Stop button in Pomodoro stopped the normal timer simultaneously and saved the linked time entry).
   - **BUG-09 Closed:** All manual sync acceptance checks verified cleanly with zero source modifications and `178/178` automated tests preserved.
+
+---
+
+## 2026-11-30 — BUG-10: Compact Tracker Window Sizing & Edge-to-Edge Layout Fix
+
+### Problem Resolved
+Switching from Full Workspace (`800×867`) to Compact Tracker left the outer `NSWindow` wide while `CompactTrackerView` sat horizontally centered inside a `maxWidth: 600` constraint, creating large empty dark margins on both left and right sides. Stale AppKit `"NSWindow Frame main-AppWindow-1"` autosave values also caused Full Workspace widths to leak back into Compact Mode on switch or relaunch.
+
+### Architecture & Code Changes
+- **`Sources/App/WorkspaceWindowController.swift`** *(new)*
+  - Added pure value-type `WorkspaceWindowMetrics` (`compactDefaultContentSize = 460×720`, `compactMinContentSize = 390×520`, `compactMaxContentSize = 640×10000`, `fullDefaultContentSize = 1080×740`, `fullMinContentSize = 800×580`) with top-left anchored `targetOuterFrame` calculations and visible screen clamping so mode transitions never drift off-screen or leak stale sizes.
+  - Added `@MainActor WorkspaceWindowController` (`window.isRestorable = false`, `didBecomeKeyNotification` + `didEndLiveResizeNotification` observers with reentrancy guards `isSettlingTransition` / `isApplyingProgrammaticLayout`, per-mode `ts_compactContentWidth/Height` and `ts_fullContentWidth/Height` `UserDefaults` persistence, and delayed post-transition verification) plus `WorkspaceWindowAccessor`.
+- **`Sources/Views/Tracker/CompactTrackerView.swift` & `Sources/App/TimeStampApp.swift`**
+  - Removed `maxWidth: 600` layout caps; expanded Compact Tracker root and scroll content stacks to `.frame(maxWidth: .infinity)` inside `RootWorkspaceContainer` with `.defaultSize(width: 460, height: 720)` and `WorkspaceWindowAccessor`.
+- **`Sources/Views/Calendar/CalendarTimelineView.swift` & `Sources/Views/Entries/EntriesListView.swift`**
+  - Passed `isCompact: true` into `CalendarTimelineView` from `CompactTrackerView`, adding a clean 2-row compact calendar toolbar header for narrow Compact windows without disturbing Full Workspace.
+  - Prevented mid-word wrapping of `Time Entries`, `Group`, `Filter`, and `+ Log Time` at `800pt` minimum Full Workspace width.
+- **`Tests/WindowLayoutTests.swift`** *(new)*
+  - Added 3 `@Test` suites covering `WorkspaceWindowMetrics` clamping, live `NSWindow` shrinking from stale `800×867`, `0.0pt` drift across 20 consecutive Compact↔Full transitions, manual resize retention (`540×680`), and 100% `NSHostingView` width fill at `390pt`, `460pt`, and `600pt`.
+
+### Verification
+- **Automated QA Suite:** `./scripts/run-qa-tests.sh` -> **181/181 tests across 29 suites passed** (`0.414s`, exit code `0`).
+- **Release Build & Signing:** `swift build -c release` (`39.18s`, exit code `0`) -> deployed & signed `TimeStamp.app` (`codesign --verify --deep --strict` valid).
+- **Live macOS `TimeStamp.app` Window Bounds & Captures:**
+  - Compact Mode launch (against stale `800×867` autosave frame) -> `460×720` (`replica/output/screenshots/compact_after_dark.png`).
+  - Full Workspace -> `1080×740` (`replica/output/screenshots/workspace_after_dark.png`).
+  - Return to Compact Mode -> `460×720` (`defaults read com.timestamp.desktop`: `ts_compactContentWidth = 460`, `ts_compactContentHeight = 720`, `ts_fullContentWidth = 1080`, `ts_fullContentHeight = 740`).
+- **Additional Visual Renders:** Light Mode Compact (`460×720`, `compact_after_light.png`), Resized Dark Compact (`560×720`, `compact_after_resized_560_dark.png`), and Compact Calendar (`460×720`, `compact_after_calendar_dark.png`) fill width cleanly with zero blank outer gutters.
+- **Production Data Safety:** Backup written to `~/Library/Application Support/TimeStamp/backups/pre_window_sizing_fix_20261130_124915.json`; existing goals, period records, and tracked entries preserved untouched.
+
+---
+
+## 2026-12-01 — UI Refinement: Centered Workspace Header & Clean Goal Cards
+
+### Goals
+1. Remove visual project/client clutter from Goal cards (`GoalsCardView.swift`) to match Toggl Track's clean presentation while preserving every internal goal association, calculation, streak, and priority control.
+2. Add a horizontally centered `Workspace` title to the top header of the Full Workspace window (`WorkspaceWindowController.swift`, `TimeStampApp.swift`) without increasing window height, overlapping traffic lights/toolbar controls, or altering Compact Tracker.
+
+### Code Changes
+- **`Sources/Views/Common/GoalsCardView.swift`**
+  - Removed inline colored project indicator dot, project name (`project.name`), and inline client suffix (`[client.name]`) from `goalRow(...)` so each row displays strictly: priority handle (`1..5`), goal ring/icon, goal title (expanding across available width with `.help(goal.title)` tooltip), progress/cadence subtitle, `🔥` streak badge, `COMPLETED`/`KEEP GOING`/`UNDER LIMIT`/`OVER LIMIT` status, and progress bar.
+  - Added `.fixedSize(horizontal: true, vertical: false)` on the streak badge and trailing status action pill so long goal titles use remaining horizontal width cleanly without compressing badges.
+  - Preserved all internal `Goal` model fields, `PersistenceStore` links, `isTimerMatching`, `handleKeepGoing`, progress math, streak tracking, and drag-and-drop / context-menu priority ordering untouched.
+- **`Sources/App/WorkspaceWindowController.swift` & `Sources/App/TimeStampApp.swift`**
+  - Reused existing titlebar hosting mechanism (`syncWorkspaceHeaderTitle(on:colorScheme:)`) so the centered `"Workspace"` title renders cleanly in **both** Full Workspace and Compact Tracker modes inside macOS `NSTitlebarView`.
+  - Pinned horizontally to `titlebarView.centerXAnchor` (with leading clearance from `zoomButton.trailingAnchor` / traffic-light buttons) and vertically to `closeButton.centerYAnchor` so it stays dead-center across Compact (`390..600pt`) and Full Workspace (`800..1320pt`) resizes with zero extra window height, zero second bar, and zero hit-testing interference.
+  - Preserved Compact Tracker's existing layout and bounds while forwarding `@Environment(\.colorScheme)` and `@AppStorage("appTheme")` from `RootWorkspaceContainer` via `WorkspaceWindowAccessor` across Dark, Light, and System themes.
+- **`Tests/WindowLayoutTests.swift`**
+  - Updated `"Centered Workspace header aligns horizontally on resize and is visible in both Compact and Full modes"` verifying Compact (`390pt`, `460pt`, `600pt`) and Full (`800pt`, `1080pt`, `1320pt`) horizontal centering (`abs(midX - bar.midX) <= 1.5`), pass-through hit testing, zero overlap with `zoomButton`, `0pt` height expansion, Dark/Light/System appearance sync, and Compact↔Full toggle preservation.
+  - Added `"Goal cards hide project & client names while keeping internal project matching, progress, streaks & priority intact"` verifying rendered `GoalsCardView` text via `ImageRenderer` + macOS `Vision` OCR alongside goal-project matching, streak count, and manual priority ordering assertions.
+
+### Verification
+- **Automated QA Suite:** `./scripts/run-qa-tests.sh` -> **183/183 tests across 29 suites passed** (`0.665s`, exit code `0`).
+- **Release Build & Signing:** `swift build -c release` (`38.95s`, exit code `0`) -> deployed & signed `TimeStamp.app` (`codesign --verify --deep --strict`: valid on disk, satisfies Designated Requirement).
+- **Live macOS `TimeStamp.app` Visual Captures Inspected:**
+  - Compact Tracker Dark (`448×866`, `compact_clean_goals_dark.png`), Compact Min-Width Dark (`390×720`, `compact_header_dark_390.png`), & Compact Light (`460×720`, `compact_clean_goals_light.png`): centered `"Workspace"` inside titlebar cleanly separated from traffic lights, full goal titles (`Eng Voca For Use 35 Minutes`, `Academic Deep 3 Hourse`, etc.) alongside `🔥 3` and `COMPLETED`/`KEEP GOING`.
+  - Full Workspace Dark (`1080×740`, `workspace_header_dark_1080.png`), Resized Dark (`800×632`, `workspace_header_dark_800.png`), & Full Light (`1080×740`, `workspace_header_light_1080.png`): centered `"Workspace"` aligned cleanly with traffic lights & clean project-free Goal cards.
+- **Production Data Safety:** Backup created at `~/Library/Application Support/TimeStamp/backups/pre_workspace_header_ui_20261201_194121.json`; `timestamp_store.json` verified identical (`SHA-256: 217d9e81801a802c78f13934fcdf5e3cc4af2b9989845153cda11f645493f397`), and user window/theme preferences restored cleanly (`isFullWorkspace = 0`, `appTheme = system`, `448×866` / `1264×858`).
