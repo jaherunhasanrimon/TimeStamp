@@ -438,29 +438,14 @@ public struct GoalsCardView: View {
                         .foregroundStyle(strokeColor)
                 }
 
-                // Title & Duration Progress
+                // Title & Duration Progress (Toggl Track clean goal row without inline project/client clutter)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(goal.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color.primary)
-                            .lineLimit(1)
-
-                        if let pId = goal.projectId, let project = store.project(for: pId) {
-                            Circle()
-                                .fill(Color(hex: project.colorHex))
-                                .frame(width: 6, height: 6)
-                            Text(project.name)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        } else if let cId = goal.clientId, let client = store.client(for: cId) {
-                            Text("[\(client.name)]")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
+                    Text(goal.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(goal.title)
 
                     let cadenceSuffix: String = {
                         if let summary = goal.selectedWeekdaysSummary {
@@ -472,9 +457,10 @@ public struct GoalsCardView: View {
                     Text("\(DateHelper.formatHumanDuration(progress.completedDuration)) / \(goal.targetType.rawValue) \(DateHelper.formatHumanDuration(goal.targetDuration)) (\(cadenceSuffix))")
                         .font(.system(size: 11))
                         .foregroundStyle(progress.isOverLimit ? AppColors.destructive : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
-
-                Spacer(minLength: 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 // Compact Streak Badge (🔥 N when active streak > 0, muted empty indicator when 0)
                 Button {
@@ -485,6 +471,7 @@ public struct GoalsCardView: View {
                     streakBadge(for: goal, streak: streak)
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
                 .help(
                     streak.currentStreak > 0
                         ? "Current streak: \(streak.currentStreak) \(GoalStreakManager.streakUnitLabel(for: goal.cadence, count: streak.currentStreak)) (Best: \(streak.bestStreak)) — click to view stats"
@@ -497,57 +484,60 @@ public struct GoalsCardView: View {
                 )
 
                 // Action Pill: OVER LIMIT, UNDER LIMIT (open less-than), COMPLETED, or KEEP GOING
-                if progress.isOverLimit {
-                    Text("OVER LIMIT")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(AppColors.destructive)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(AppColors.destructive.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
-                } else if goal.targetType == .lessThan && streak.currentPeriodOutcome == .inProgress {
-                    Text("UNDER LIMIT")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(AppColors.goalGold)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(AppColors.goalGold.opacity(0.14))
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
-                        .help("Under ceiling so far — confirmed successful only when period closes")
-                } else if progress.isCompleted {
-                    Text("COMPLETED")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(AppColors.success)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(AppColors.success.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
-                } else {
-                    Button(action: {
-                        // Guard against accidental activation while or right after dragging
-                        guard draggingGoalId == nil && Date() >= dragSuppressionDeadline else { return }
-                        handleKeepGoing(for: goal)
-                    }) {
-                        HStack(spacing: 4) {
-                            if isMatchingTimerActive && timerManager.isRunning {
-                                Circle()
-                                    .fill(AppColors.togglMagenta)
-                                    .frame(width: 6, height: 6)
-                                Text("TRACKING")
-                            } else {
-                                Text("KEEP GOING")
+                Group {
+                    if progress.isOverLimit {
+                        Text("OVER LIMIT")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(AppColors.destructive)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(AppColors.destructive.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                    } else if goal.targetType == .lessThan && streak.currentPeriodOutcome == .inProgress {
+                        Text("UNDER LIMIT")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(AppColors.goalGold)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(AppColors.goalGold.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                            .help("Under ceiling so far — confirmed successful only when period closes")
+                    } else if progress.isCompleted {
+                        Text("COMPLETED")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(AppColors.success)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(AppColors.success.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                    } else {
+                        Button(action: {
+                            // Guard against accidental activation while or right after dragging
+                            guard draggingGoalId == nil && Date() >= dragSuppressionDeadline else { return }
+                            handleKeepGoing(for: goal)
+                        }) {
+                            HStack(spacing: 4) {
+                                if isMatchingTimerActive && timerManager.isRunning {
+                                    Circle()
+                                        .fill(AppColors.togglMagenta)
+                                        .frame(width: 6, height: 6)
+                                    Text("TRACKING")
+                                } else {
+                                    Text("KEEP GOING")
+                                }
                             }
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(isMatchingTimerActive ? AppColors.togglMagenta : Color.primary.opacity(0.9))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(isMatchingTimerActive ? AppColors.togglMagenta.opacity(0.14) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
                         }
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(isMatchingTimerActive ? AppColors.togglMagenta : Color.primary.opacity(0.9))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(isMatchingTimerActive ? AppColors.togglMagenta.opacity(0.14) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .buttonStyle(.plain)
+                        .help("Track time for this goal")
                     }
-                    .buttonStyle(.plain)
-                    .help("Track time for this goal")
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             // Progress Bar
