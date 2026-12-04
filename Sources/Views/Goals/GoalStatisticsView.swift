@@ -38,31 +38,37 @@ public struct GoalStatisticsView: View {
             Divider().overlay(AppColors.border)
 
             if let goal = selectedGoal {
+                let tickNow = timerManager.activeEntry != nil ? timerManager.lastTickTimestamp : store.nowProvider()
                 let activeDuration = timerManager.activeEntry != nil ? timerManager.currentDuration : 0
                 let stats = store.streakInfo(
                     for: goal,
+                    now: tickNow,
                     activeEntry: timerManager.activeEntry,
                     activeDuration: activeDuration
                 )
                 let progress = store.progress(
                     for: goal,
+                    now: tickNow,
                     activeEntry: timerManager.activeEntry,
                     activeDuration: activeDuration
                 )
                 let history = store.recentPeriodHistory(
                     for: goal,
                     limit: 30,
+                    now: tickNow,
                     activeEntry: timerManager.activeEntry,
                     activeDuration: activeDuration
                 )
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 12) {
                         heroSummaryCard(goal: goal, stats: stats)
+                        GoalInvestmentChartCardView(goal: goal)
+                            .id(goal.id)
                         currentPeriodCard(goal: goal, progress: progress, outcome: stats.currentPeriodOutcome)
                         historyVisualizationCard(goal: goal, stats: stats, history: history)
                     }
-                    .padding(16)
+                    .padding(14)
                 }
 
                 Divider().overlay(AppColors.border)
@@ -84,7 +90,7 @@ public struct GoalStatisticsView: View {
                 .padding(32)
             }
         }
-        .frame(width: 520, height: 610)
+        .frame(width: 630, height: 720)
         .background(AppColors.background)
     }
 

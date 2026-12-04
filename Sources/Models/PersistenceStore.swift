@@ -185,27 +185,68 @@ public final class PersistenceStore {
     }
 
     public func save() {
-        guard !isInMemory, let fileURL = fileURL else { return }
+        guard !isInMemory, fileURL != nil else { return }
         do {
-            let storageData = AppStorageData(
-                clients: self.clients,
-                projects: self.projects,
-                tasks: self.tasks,
-                tags: self.tags,
-                timeEntries: self.timeEntries,
-                goals: self.goals,
-                goalPeriodRecords: self.goalPeriodRecords,
-                celebratedPeriodKeys: Array(self.celebratedPeriodKeys),
-                activePomodoroSession: self.activePomodoroSession
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(storageData)
-            try data.write(to: fileURL, options: .atomic)
+            try writeSnapshotToDisk()
         } catch {
             print("[PersistenceStore] Failed to save data: \(error)")
         }
+    }
+
+    private func writeSnapshotToDisk() throws {
+        guard !isInMemory, let fileURL = fileURL else { return }
+        let storageData = AppStorageData(
+            clients: self.clients,
+            projects: self.projects,
+            tasks: self.tasks,
+            tags: self.tags,
+            timeEntries: self.timeEntries,
+            goals: self.goals,
+            goalPeriodRecords: self.goalPeriodRecords,
+            celebratedPeriodKeys: Array(self.celebratedPeriodKeys),
+            activePomodoroSession: self.activePomodoroSession
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(storageData)
+        try data.write(to: fileURL, options: .atomic)
+    }
+
+    /// Atomically updates `entryDescription` on all matching `entryIds` without merging individual
+    /// `TimeEntry` records or altering project, timestamps, durations, tags, or billable metadata.
+    /// Rolls back all in-memory changes if atomic persistence fails so partial updates never occur.
+    @discardableResult
+    public func updateGroupDescription(entryIds: [UUID], newDescription: String) -> Bool {
+        let idSet = Set(entryIds)
+        let targetIndices = timeEntries.indices.filter { idSet.contains(timeEntries[$0].id) }
+        guard !targetIndices.isEmpty else { return false }
+
+        let trimmed = newDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previousState: [(index: Int, description: String, updatedAt: Date)] = targetIndices.map { idx in
+            (idx, timeEntries[idx].entryDescription, timeEntries[idx].updatedAt)
+        }
+        let now = nowProvider()
+
+        for idx in targetIndices {
+            timeEntries[idx].entryDescription = trimmed
+            timeEntries[idx].updatedAt = now
+        }
+
+        if !isInMemory {
+            do {
+                try writeSnapshotToDisk()
+            } catch {
+                for prior in previousState {
+                    timeEntries[prior.index].entryDescription = prior.description
+                    timeEntries[prior.index].updatedAt = prior.updatedAt
+                }
+                print("[PersistenceStore] Rolled back group description update after save failure: \(error)")
+                return false
+            }
+        }
+
+        return true
     }
 
     // MARK: - Client CRUD
@@ -721,6 +762,31 @@ public final class PersistenceStore {
             firstWeekday: preferredFirstWeekday,
             now: now,
             calendar: calendar ?? defaultCalendar
+        )
+    }
+
+    /// Computes a read-only day-by-day multi-series investment snapshot for `goal` (Goals Statistics analytics).
+    public func investmentSnapshot(
+        for goal: Goal,
+        range: GoalInvestmentRange = .last7Days,
+        selectedSeriesIds: Set<String>? = nil,
+        activeEntry: TimeEntry? = nil,
+        activeDuration: TimeInterval = 0,
+        includeLiveTimer: Bool = false,
+        now: Date? = nil,
+        calendar: Calendar? = nil
+    ) -> GoalInvestmentSnapshot {
+        GoalInvestmentCalculator.buildSnapshot(
+            for: goal,
+            range: range,
+            selectedSeriesIds: selectedSeriesIds,
+            entries: timeEntries,
+            projects: projects,
+            activeEntry: activeEntry,
+            activeDuration: activeDuration,
+            includeLiveTimer: includeLiveTimer,
+            calendar: calendar ?? defaultCalendar,
+            now: now ?? nowProvider()
         )
     }
 
