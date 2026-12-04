@@ -96,26 +96,28 @@ struct GoalsAndStorageRepairTests {
         store.saveProject(projB)
         store.saveProject(projOther)
 
-        let eA = TimeEntry(startDate: Date().addingTimeInterval(-1800), endDate: Date(), accumulatedDuration: 1800, projectId: projA.id)
-        let eB = TimeEntry(startDate: Date().addingTimeInterval(-1800), endDate: Date(), accumulatedDuration: 1800, projectId: projB.id)
-        let eOther = TimeEntry(startDate: Date().addingTimeInterval(-3600), endDate: Date(), accumulatedDuration: 3600, projectId: projOther.id)
+        let calendar = Calendar.current
+        let noonToday = calendar.date(bySettingHour: 14, minute: 0, second: 0, of: Date())!
+        let eA = TimeEntry(startDate: noonToday.addingTimeInterval(-1800), endDate: noonToday, accumulatedDuration: 1800, projectId: projA.id)
+        let eB = TimeEntry(startDate: noonToday.addingTimeInterval(-1800), endDate: noonToday, accumulatedDuration: 1800, projectId: projB.id)
+        let eOther = TimeEntry(startDate: noonToday.addingTimeInterval(-3600), endDate: noonToday, accumulatedDuration: 3600, projectId: projOther.id)
         store.saveTimeEntry(eA)
         store.saveTimeEntry(eB)
         store.saveTimeEntry(eOther)
 
         // Project-specific goal
-        let goalProjA = Goal(title: "Web Only", targetDuration: 3600, projectId: projA.id)
-        let progA = store.progress(for: goalProjA)
+        let goalProjA = Goal(title: "Web Only", targetDuration: 3600, projectId: projA.id, startDate: noonToday, createdAt: noonToday)
+        let progA = store.progress(for: goalProjA, now: noonToday)
         #expect(progA.completedDuration == 1800)
 
         // Client-filtered goal (matches all projects of client: projA + projB)
-        let goalClient = Goal(title: "Acme Client Goal", targetDuration: 7200, clientId: client.id)
-        let progClient = store.progress(for: goalClient)
+        let goalClient = Goal(title: "Acme Client Goal", targetDuration: 7200, clientId: client.id, startDate: noonToday, createdAt: noonToday)
+        let progClient = store.progress(for: goalClient, now: noonToday)
         #expect(progClient.completedDuration == 3600) // 1800 from A + 1800 from B
 
         // Any Project goal (matches all projects: projA + projB + projOther)
-        let goalAny = Goal(title: "Total Work", targetDuration: 10000)
-        let progAny = store.progress(for: goalAny)
+        let goalAny = Goal(title: "Total Work", targetDuration: 10000, startDate: noonToday, createdAt: noonToday)
+        let progAny = store.progress(for: goalAny, now: noonToday)
         #expect(progAny.completedDuration == 7200) // 1800 + 1800 + 3600
     }
 
@@ -173,25 +175,26 @@ struct GoalsAndStorageRepairTests {
     @Test("At least and Less than goals complete and flag over-limit accurately")
     func testAtLeastVsLessThan() {
         let store = PersistenceStore(inMemory: true)
-        let entry = TimeEntry(startDate: Date().addingTimeInterval(-7200), endDate: Date(), accumulatedDuration: 7200) // 2 hours
+        let noonToday = Calendar.current.date(bySettingHour: 14, minute: 0, second: 0, of: Date())!
+        let entry = TimeEntry(startDate: noonToday.addingTimeInterval(-7200), endDate: noonToday, accumulatedDuration: 7200) // 2 hours
         store.saveTimeEntry(entry)
 
         // 1. At least (target: 1h, actual: 2h) -> Completed
-        let goalAtLeast = Goal(title: "Study", targetDuration: 3600, targetType: .atLeast)
-        let progAtLeast = store.progress(for: goalAtLeast)
+        let goalAtLeast = Goal(title: "Study", targetDuration: 3600, targetType: .atLeast, startDate: noonToday, createdAt: noonToday)
+        let progAtLeast = store.progress(for: goalAtLeast, now: noonToday)
         #expect(progAtLeast.isCompleted == true)
         #expect(progAtLeast.isOverLimit == false)
         #expect(progAtLeast.percentage == 1.0)
 
         // 2. Less than (target: 1h, actual: 2h) -> Over Limit!
-        let goalLessThan = Goal(title: "Meetings", targetDuration: 3600, targetType: .lessThan)
-        let progLessThan = store.progress(for: goalLessThan)
+        let goalLessThan = Goal(title: "Meetings", targetDuration: 3600, targetType: .lessThan, startDate: noonToday, createdAt: noonToday)
+        let progLessThan = store.progress(for: goalLessThan, now: noonToday)
         #expect(progLessThan.isCompleted == false)
         #expect(progLessThan.isOverLimit == true)
 
         // 3. Less than (target: 3h, actual: 2h) -> Satisfied / Within Limit
-        let goalUnderLimit = Goal(title: "Admin", targetDuration: 10800, targetType: .lessThan)
-        let progUnderLimit = store.progress(for: goalUnderLimit)
+        let goalUnderLimit = Goal(title: "Admin", targetDuration: 10800, targetType: .lessThan, startDate: noonToday, createdAt: noonToday)
+        let progUnderLimit = store.progress(for: goalUnderLimit, now: noonToday)
         #expect(progUnderLimit.isCompleted == true)
         #expect(progUnderLimit.isOverLimit == false)
     }

@@ -8,7 +8,8 @@ struct DateHelperTests {
     @Test("formatRelativeDay returns Today, Yesterday, and formatted date")
     func relativeDayFormatting() {
         let calendar = Calendar.current
-        let today = Date()
+        let noonToday = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+        let today = noonToday
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
         let threeDaysAgo = calendar.date(byAdding: .day, value: -3, to: today)!
 
@@ -44,7 +45,8 @@ struct DateHelperTests {
     @Test("groupEntriesByDay sorts days and entries descending")
     func groupEntriesByDay() {
         let calendar = Calendar.current
-        let today = Date()
+        let noonToday = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+        let today = noonToday
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
 
         let e1 = TimeEntry(entryDescription: "Today Morning", startDate: today.addingTimeInterval(-3600))

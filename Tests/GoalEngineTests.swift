@@ -39,7 +39,7 @@ struct GoalEngineTests {
     @Test func dailyProgressCalculationWithCompletedEntries() {
         let store = PersistenceStore(inMemory: true)
         let calendar = Calendar.current
-        let now = Date()
+        let now = calendar.date(bySettingHour: 14, minute: 0, second: 0, of: Date())!
 
         let project = Project(name: "Client Alpha", colorHex: "#E54583")
         store.saveProject(project)
@@ -143,7 +143,7 @@ struct GoalEngineTests {
     @Test func liveProgressWithRunningActiveTimer() {
         let store = PersistenceStore(inMemory: true)
         let calendar = Calendar.current
-        let now = Date()
+        let now = calendar.date(bySettingHour: 14, minute: 0, second: 0, of: Date())!
 
         let project = Project(name: "Design System", colorHex: "#BF5AF2")
         store.saveProject(project)

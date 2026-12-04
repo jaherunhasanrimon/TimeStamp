@@ -3,6 +3,7 @@ import Foundation
 import AppKit
 import SwiftUI
 import Vision
+import CoreML
 @testable import TimeStamp
 
 @Suite("Compact Tracker & Full Workspace Window Sizing Tests")
@@ -218,12 +219,13 @@ struct WindowLayoutTests {
 
     @Test("Goal cards hide project & client names while keeping internal project matching, progress, streaks & priority intact")
     func testGoalCardsHideProjectNamesAndPreserveBehavior() {
-        let store = PersistenceStore(inMemory: true)
-        let timer = TimerManager(store: store)
+        let calendar = Calendar.current
+        let noonToday = calendar.date(bySettingHour: 14, minute: 0, second: 0, of: Date())!
+        let store = PersistenceStore(inMemory: true, calendar: calendar, nowProvider: { noonToday })
+        let timer = TimerManager(store: store, nowProvider: { noonToday })
         let pomo = PomodoroManager(timerManager: timer, inMemory: true)
 
-        let calendar = Calendar.current
-        let now = Date()
+        let now = noonToday
         let yesterday = calendar.date(byAdding: .day, value: -1, to: now)!
 
         let uniqueClient = Client(name: "SENTINEL_CLIENT_CORP")
@@ -324,29 +326,39 @@ struct WindowLayoutTests {
         #expect(store.goal(for: goalAcademic.id)?.projectId == projectSpic.id)
         #expect(store.goal(for: goalEng.id)?.projectId == projectEng.id)
 
-        let engProgress = store.progress(for: goalEng, activeEntry: nil, activeDuration: 0)
+        let engProgress = store.progress(for: goalEng, in: calendar, now: now, activeEntry: nil, activeDuration: 0)
         #expect(engProgress.completedDuration == 2400)
         #expect(engProgress.isCompleted == true)
 
-        let academicProgress = store.progress(for: goalAcademic, activeEntry: nil, activeDuration: 0)
+        let academicProgress = store.progress(for: goalAcademic, in: calendar, now: now, activeEntry: nil, activeDuration: 0)
         #expect(academicProgress.completedDuration == 0)
         #expect(academicProgress.isCompleted == false)
 
-        let engStreak = store.streakInfo(for: goalEng, activeEntry: nil, activeDuration: 0)
+        let engStreak = store.streakInfo(for: goalEng, now: now, calendar: calendar, activeEntry: nil, activeDuration: 0)
         #expect(engStreak.currentStreak == 2)
         #expect(engStreak.bestStreak == 2)
 
         store.moveGoalUp(id: goalEng.id)
         #expect(store.orderedGoals.map(\.id) == [goalEng.id, goalAcademic.id, goalClientOnly.id])
         // Reordering leaves progress and streaks completely unchanged
-        #expect(store.progress(for: goalEng, activeEntry: nil, activeDuration: 0).completedDuration == 2400)
-        #expect(store.streakInfo(for: goalEng, activeEntry: nil, activeDuration: 0).currentStreak == 2)
+        #expect(store.progress(for: goalEng, in: calendar, now: now, activeEntry: nil, activeDuration: 0).completedDuration == 2400)
+        #expect(store.streakInfo(for: goalEng, now: now, calendar: calendar, activeEntry: nil, activeDuration: 0).currentStreak == 2)
     }
 
     private func extractRenderedText(from cgImage: CGImage) -> [String] {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = .fast
         request.usesLanguageCorrection = false
+        if let stageDevices = try? request.supportedComputeStageDevices {
+            for (stage, devices) in stageDevices {
+                if let cpuDevice = devices.first(where: {
+                    if case .cpu = $0 { return true }
+                    return false
+                }) {
+                    request.setComputeDevice(cpuDevice, for: stage)
+                }
+            }
+        }
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
             try handler.perform([request])

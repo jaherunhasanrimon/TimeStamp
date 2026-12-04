@@ -141,4 +141,27 @@ struct DashboardTests {
         #expect(recent.first?.entryDescription == "Entry 7")
         #expect(recent.last?.entryDescription == "Entry 3")
     }
+
+    @Test("Dashboard & DateHelper attribute midnight-crossing completed entries strictly to startDate and exclude unfinished timers")
+    func testDashboardCanonicalStartDateAttributionAndRunningExclusion() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Dhaka")!
+        cal.firstWeekday = 2
+
+        let dec3Late = cal.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 23, minute: 45, second: 0))!
+        let dec4Early = cal.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 0, minute: 20, second: 0))!
+        let dec3Day = cal.startOfDay(for: dec3Late)
+        let dec4Day = cal.startOfDay(for: dec4Early)
+
+        let running = TimeEntry(entryDescription: "Live midnight", startDate: dec3Late, endDate: nil, accumulatedDuration: 0)
+        // Unfinished timer excluded completely from Dec 3 and Dec 4 saved totals
+        #expect(DateHelper.totalCompletedDuration(in: [running], onDay: dec3Day, calendar: cal) == 0)
+        #expect(DateHelper.totalCompletedDuration(in: [running], onDay: dec4Day, calendar: cal) == 0)
+
+        // After stop -> all 35 minutes attributed to Dec 3, 0 to Dec 4
+        running.endDate = dec4Early
+        running.accumulatedDuration = 2100
+        #expect(DateHelper.totalCompletedDuration(in: [running], onDay: dec3Day, calendar: cal) == 2100)
+        #expect(DateHelper.totalCompletedDuration(in: [running], onDay: dec4Day, calendar: cal) == 0)
+    }
 }
