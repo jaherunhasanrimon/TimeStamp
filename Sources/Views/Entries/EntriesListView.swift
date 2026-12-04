@@ -9,16 +9,22 @@ public struct EntriesListView: View {
     @Environment(PersistenceStore.self) private var store
     @Environment(TimerManager.self) private var timerManager
 
-    @AppStorage("groupSimilarEntries") private var groupSimilarEntries: Bool = false
+    @AppStorage("groupSimilarEntries") private var groupSimilarEntries: Bool = true
 
     @State private var searchText: String = ""
     @State private var expandedGroupIds: Set<String> = []
     @State public var selectedEntryForEdit: TimeEntry?
+    @State public var selectedGroupForDescriptionEdit: GroupedEntryItem?
     @State public var isLogSheetPresented: Bool = false
     @State private var showUndoToast: Bool = false
     @State private var undoTimerTask: _Concurrency.Task<Void, Never>? = nil
 
-    public init(filter: Binding<EntryFilter>? = nil, isCompact: Bool = false) {
+    public init(
+        filter: Binding<EntryFilter>? = nil,
+        isCompact: Bool = false,
+        initialExpandedGroupIds: Set<String> = [],
+        initialSearchText: String = ""
+    ) {
         if let filter = filter {
             self._externalFilter = filter
             self.isExternalBinding = true
@@ -27,6 +33,8 @@ public struct EntriesListView: View {
             self.isExternalBinding = false
         }
         self.isCompact = isCompact
+        self._expandedGroupIds = State(initialValue: initialExpandedGroupIds)
+        self._searchText = State(initialValue: initialSearchText)
     }
 
     private var activeFilterBinding: Binding<EntryFilter> {
@@ -38,15 +46,34 @@ public struct EntriesListView: View {
     }
 
     private var filteredEntries: [TimeEntry] {
-        var result = store.timeEntries.filter { $0.endDate != nil }
+        Self.filterCompletedEntries(
+            entries: store.timeEntries,
+            projects: store.projects,
+            clients: store.clients,
+            tags: store.tags,
+            filter: currentFilter,
+            searchText: searchText
+        )
+    }
 
-        switch currentFilter {
+    /// Pure filtering pipeline shared between live UI and regression tests.
+    public static func filterCompletedEntries(
+        entries: [TimeEntry],
+        projects: [Project],
+        clients: [Client],
+        tags: [Tag],
+        filter: EntryFilter,
+        searchText: String
+    ) -> [TimeEntry] {
+        var result = DateHelper.completedEntries(in: entries)
+
+        switch filter {
         case .none:
             break
         case .project(let projectId):
             result = result.filter { $0.projectId == projectId }
         case .client(let clientId):
-            let clientProjectIds = Set(store.projects.filter { $0.clientId == clientId }.map { $0.id })
+            let clientProjectIds = Set(projects.filter { $0.clientId == clientId }.map { $0.id })
             result = result.filter { entry in
                 guard let pId = entry.projectId else { return false }
                 return clientProjectIds.contains(pId)
@@ -63,13 +90,13 @@ public struct EntriesListView: View {
         if !q.isEmpty {
             result = result.filter { entry in
                 if entry.entryDescription.lowercased().contains(q) { return true }
-                if let pId = entry.projectId, let proj = store.project(for: pId) {
+                if let pId = entry.projectId, let proj = projects.first(where: { $0.id == pId }) {
                     if proj.name.lowercased().contains(q) { return true }
-                    if let cId = proj.clientId, let client = store.client(for: cId),
+                    if let cId = proj.clientId, let client = clients.first(where: { $0.id == cId }),
                        client.name.lowercased().contains(q) { return true }
                 }
                 for tagId in entry.tagIds {
-                    if let tag = store.tags.first(where: { $0.id == tagId }),
+                    if let tag = tags.first(where: { $0.id == tagId }),
                        tag.name.lowercased().contains(q) { return true }
                 }
                 return false
@@ -80,7 +107,7 @@ public struct EntriesListView: View {
     }
 
     private var dayGroups: [DayGroup] {
-        DateHelper.groupEntriesByDay(filteredEntries)
+        DateHelper.groupEntriesByDay(filteredEntries, calendar: store.defaultCalendar)
     }
 
     private var filterDescription: String {
@@ -108,7 +135,7 @@ public struct EntriesListView: View {
             VStack(spacing: 0) {
                 if !isCompact {
                     fullToolbarHeader
-                } else if !store.timeEntries.filter({ $0.endDate != nil }).isEmpty {
+                } else if !DateHelper.completedEntries(in: store.timeEntries).isEmpty {
                     compactFilterStrip
                 }
 
@@ -227,6 +254,19 @@ public struct EntriesListView: View {
         }
         .sheet(item: $selectedEntryForEdit) { entry in
             EntryEditSheet(mode: .edit(entry))
+        }
+        .sheet(item: $selectedGroupForDescriptionEdit) { group in
+            EntryEditSheet(mode: .editGroupDescription(group)) { editedGroup, savedDescription in
+                if expandedGroupIds.contains(editedGroup.id) {
+                    expandedGroupIds.remove(editedGroup.id)
+                    let updatedGroupId = EntryGroupingHelper.groupIdentifier(
+                        reportingDay: editedGroup.date,
+                        projectId: editedGroup.representative.projectId,
+                        description: savedDescription
+                    )
+                    expandedGroupIds.insert(updatedGroupId)
+                }
+            }
         }
     }
 
@@ -519,7 +559,11 @@ public struct EntriesListView: View {
                     DayGroupHeaderView(date: group.date, totalDuration: group.totalDuration)
 
                     if groupSimilarEntries {
-                        let groupedItems = EntryGroupingHelper.groupSimilar(group.entries)
+                        let groupedItems = EntryGroupingHelper.group(
+                            group.entries,
+                            by: .projectAndDescription,
+                            calendar: store.defaultCalendar
+                        )
                         VStack(spacing: AppSpacing.xs) {
                             ForEach(groupedItems) { item in
                                 if item.isGroup {
@@ -557,95 +601,45 @@ public struct EntriesListView: View {
     @ViewBuilder
     private func groupedEntryRow(item: GroupedEntryItem) -> some View {
         let isExpanded = expandedGroupIds.contains(item.id)
-        let rep = item.representative
-        let project = rep.projectId.flatMap { store.project(for: $0) }
-        let client = project?.clientId.flatMap { store.client(for: $0) }
-
-        VStack(spacing: 2) {
-            HStack(spacing: 10) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        if isExpanded {
-                            expandedGroupIds.remove(item.id)
-                        } else {
-                            expandedGroupIds.insert(item.id)
-                        }
-                    }
-                } label: {
-                    Text("\(item.count)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(isExpanded ? Color.white : Color.primary)
-                        .frame(width: 22, height: 22)
-                        .background(isExpanded ? AppColors.togglMagenta : AppColors.secondaryCardBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+        let toggleExpanded: () -> Void = {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                if isExpanded {
+                    expandedGroupIds.remove(item.id)
+                } else {
+                    expandedGroupIds.insert(item.id)
                 }
-                .buttonStyle(.plain)
-                .help(isExpanded ? "Collapse group" : "Expand \(item.count) similar entries")
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(rep.entryDescription.isEmpty ? "(No description)" : rep.entryDescription)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(rep.entryDescription.isEmpty ? .secondary : Color.primary)
-                        .lineLimit(1)
-
-                    if let proj = project {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(Color(hex: proj.colorHex))
-                                .frame(width: 7, height: 7)
-                            Text(proj.name)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color(hex: proj.colorHex))
-                            if let client = client {
-                                Text("• \(client.name)")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-
-                Spacer()
-
-                if rep.isBillable {
-                    Text("$")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(AppColors.billable)
-                }
-
-                Text(TimeCalculator.formatDuration(item.totalDuration))
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color.primary)
-
-                Button {
-                    timerManager.continueEntry(rep)
-                } label: {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 22, height: 22)
-                        .background(AppColors.togglMagenta)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Continue tracking")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(AppColors.cardBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(AppColors.border.opacity(0.8), lineWidth: 0.8)
+        }
+        let accentColorHex = item.representative.projectId.flatMap { store.project(for: $0)?.colorHex } ?? "#8E8E93"
+
+        VStack(spacing: 4) {
+            GroupedEntryHeaderRow(
+                item: item,
+                isExpanded: isExpanded,
+                onToggleExpand: toggleExpanded,
+                onEditDescription: {
+                    selectedGroupForDescriptionEdit = item
+                },
+                onContinue: {
+                    timerManager.continueEntry(item.representative)
+                }
             )
 
             if isExpanded {
-                VStack(spacing: 2) {
-                    ForEach(item.entries) { subEntry in
-                        entryRowView(for: subEntry)
-                            .padding(.leading, 18)
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Color(hex: accentColorHex).opacity(0.42))
+                        .frame(width: 2)
+                        .padding(.vertical, 4)
+
+                    VStack(spacing: 3) {
+                        ForEach(item.entries) { subEntry in
+                            entryRowView(for: subEntry)
+                        }
                     }
                 }
+                .padding(.leading, 10)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
@@ -696,5 +690,223 @@ public struct EntriesListView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, isCompact ? 16 : 40)
+    }
+}
+
+private struct GroupedEntryHeaderRow: View {
+    @Environment(PersistenceStore.self) private var store
+
+    let item: GroupedEntryItem
+    let isExpanded: Bool
+    let onToggleExpand: () -> Void
+    let onEditDescription: () -> Void
+    let onContinue: () -> Void
+
+    @State private var isHovered: Bool = false
+    @State private var isDescriptionHovered: Bool = false
+
+    private var project: Project? {
+        guard let pid = item.representative.projectId else { return nil }
+        return store.project(for: pid)
+    }
+
+    private var client: Client? {
+        guard let p = project, let cid = p.clientId else { return nil }
+        return store.client(for: cid)
+    }
+
+    var body: some View {
+        let desc = item.normalizedDescription
+        let uniqueTasks = item.uniqueTaskIds
+        let uniqueTags = item.uniqueTagIds
+
+        HStack(spacing: 10) {
+            Button(action: onToggleExpand) {
+                Text("\(item.count)")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(isExpanded ? Color.white : Color.primary)
+                    .frame(width: 22, height: 22)
+                    .background(isExpanded ? AppColors.togglMagenta : AppColors.secondaryCardBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5)
+                            .stroke(isExpanded ? Color.clear : AppColors.border.opacity(0.8), lineWidth: 0.7)
+                    )
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .help(isExpanded ? "Collapse group" : "Expand \(item.count) entries")
+            .accessibilityIdentifier("GroupedEntryToggle_\(item.id)")
+
+            VStack(alignment: .leading, spacing: 3) {
+                Button(action: onEditDescription) {
+                    HStack(spacing: 6) {
+                        if desc.isEmpty {
+                            Text("+ Add description")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(isDescriptionHovered ? AppColors.togglMagenta : .secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    isDescriptionHovered
+                                        ? AppColors.togglMagenta.opacity(0.14)
+                                        : AppColors.secondaryCardBackground
+                                )
+                                .clipShape(Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
+                        } else {
+                            Text(desc)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+
+                            if isDescriptionHovered || isHovered {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(isDescriptionHovered ? AppColors.togglMagenta : .secondary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 1)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    isDescriptionHovered = hovering
+                }
+                .help(desc.isEmpty ? "Add description for all \(item.count) entries" : "Edit description for all \(item.count) entries")
+                .accessibilityIdentifier("GroupedEntryDescriptionButton_\(item.id)")
+
+                HStack(spacing: 5) {
+                    if let proj = project {
+                        Circle()
+                            .fill(Color(hex: proj.colorHex))
+                            .frame(width: 7, height: 7)
+                        Text(proj.name)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(hex: proj.colorHex))
+                            .lineLimit(1)
+
+                        if uniqueTasks.count == 1, let task = store.task(for: uniqueTasks[0]) {
+                            Text("• \(task.name)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else if uniqueTasks.count > 1 {
+                            Text("• \(uniqueTasks.count) tasks")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if let client = client {
+                            Text("• \(client.name)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text("• No Project")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !uniqueTags.isEmpty {
+                        ForEach(uniqueTags.prefix(2), id: \.self) { tagId in
+                            if let tag = store.tags.first(where: { $0.id == tagId }) {
+                                Text("#\(tag.name)")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(Color(hex: tag.colorHex).opacity(0.9))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color(hex: tag.colorHex).opacity(0.15))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        if uniqueTags.count > 2 {
+                            Text("+\(uniqueTags.count - 2)")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                if item.hasAnyFavorite {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppColors.goalGold)
+                }
+
+                if item.hasMixedBillableStatus {
+                    Text("$ \(item.billableEntryCount)/\(item.count)")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(AppColors.billable)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(AppColors.billable.opacity(0.14))
+                        .clipShape(Capsule())
+                        .help("\(item.billableEntryCount) of \(item.count) entries billable")
+                } else if item.billableEntryCount == item.count {
+                    Text("$")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(AppColors.billable)
+                }
+
+                Text(TimeCalculator.formatDuration(item.totalDuration))
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.primary)
+
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary.opacity(0.75))
+
+                if isHovered {
+                    Button(action: onContinue) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 22, height: 22)
+                            .background(AppColors.togglMagenta)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Continue tracking")
+                    .transition(.opacity)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(isHovered ? AppColors.secondaryCardBackground : AppColors.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(isExpanded ? AppColors.togglMagenta.opacity(0.45) : AppColors.border.opacity(0.8), lineWidth: 0.8)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .onTapGesture(perform: onToggleExpand)
+        .contextMenu {
+            Button(desc.isEmpty ? "Add description..." : "Edit group description...") {
+                onEditDescription()
+            }
+            Button(isExpanded ? "Collapse group" : "Expand group (\(item.count) entries)") {
+                onToggleExpand()
+            }
+            Divider()
+            Button("Continue tracking") {
+                onContinue()
+            }
+        }
+        .accessibilityIdentifier("GroupedEntryRow_\(item.id)")
     }
 }
