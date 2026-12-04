@@ -353,8 +353,8 @@ public enum GoalStreakManager {
                     filter: filter,
                     cadence: legacyRec.cadence,
                     calendar: cal,
-                    activeEntry: includeActiveInOutput ? activeEntry : nil,
-                    activeDuration: includeActiveInOutput ? activeDuration : 0
+                    activeEntry: nil,
+                    activeDuration: 0
                 )
                 let newOutcome = evaluatePeriod(
                     actualDuration: updated.actualDuration,
@@ -424,8 +424,8 @@ public enum GoalStreakManager {
                 filter: effectiveFilter,
                 cadence: effectiveCadence,
                 calendar: cal,
-                activeEntry: includeActiveInOutput ? activeEntry : nil,
-                activeDuration: includeActiveInOutput ? activeDuration : 0
+                activeEntry: (includeActiveInOutput && isOpen) ? activeEntry : nil,
+                activeDuration: (includeActiveInOutput && isOpen) ? activeDuration : 0
             )
 
             var outcome = evaluatePeriod(

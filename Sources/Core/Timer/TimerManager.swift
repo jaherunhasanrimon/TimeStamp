@@ -11,6 +11,8 @@ public final class TimerManager {
     public private(set) var formattedDuration: String = "00:00:00"
     public private(set) var compactFormattedDuration: String = "0:00:00"
     public private(set) var isPaused: Bool = false
+    /// Shared single timestamp snapshot updated on every tick so timer & live analytics stay aligned.
+    public private(set) var lastTickTimestamp: Date
 
     public var isRunning: Bool {
         activeEntry != nil && !isPaused
@@ -42,6 +44,7 @@ public final class TimerManager {
     public init(store: PersistenceStore, nowProvider: @escaping () -> Date = { Date() }) {
         self.store = store
         self.nowProvider = nowProvider
+        self.lastTickTimestamp = nowProvider()
         setupSleepMonitor()
         restoreActiveSession()
         applyDefaultProjectIfIdle()
@@ -75,6 +78,9 @@ public final class TimerManager {
             },
             onWake: { [weak self] in
                 self?.updateTick()
+                if let self, !self.isPaused, self.activeEntry != nil {
+                    self.startTickTimer()
+                }
             }
         )
     }
@@ -92,7 +98,7 @@ public final class TimerManager {
         let now = nowProvider()
         // If a timer is already running (including a Pomodoro focus session), stop it cleanly first (D-10)
         if activeEntry != nil {
-            _ = stop()
+            _ = stopInternal(at: now, notifyCoordinator: true)
         }
 
         _ = startEntryInternal(
@@ -158,7 +164,8 @@ public final class TimerManager {
             taskId: taskId,
             tagIds: tagIds,
             isBillable: isBillable,
-            pomodoroSessionId: pomodoroSessionId
+            pomodoroSessionId: pomodoroSessionId,
+            segments: []
         )
 
         self.activeEntry = entry
@@ -169,7 +176,7 @@ public final class TimerManager {
         self.retainedIsBillable = isBillable
 
         store.saveTimeEntry(entry)
-        updateTick()
+        updateTick(at: now)
         startTickTimer()
         onTimerSessionStarted?(entry.startDate)
         return entry
@@ -188,14 +195,16 @@ public final class TimerManager {
     private func pauseInternal(at now: Date, notifyCoordinator: Bool) {
         guard let entry = activeEntry, !isPaused else { return }
 
-        let elapsedSinceStart = max(0, now.timeIntervalSince(entry.startDate))
+        let segStart = entry.currentSegmentStartDate
+        let elapsedSinceStart = max(0, now.timeIntervalSince(segStart))
         entry.accumulatedDuration += elapsedSinceStart
+        closeOpenSegment(on: entry, segStart: segStart, at: now)
         entry.isPaused = true
         entry.updatedAt = now
 
         self.isPaused = true
         stopTickTimer()
-        updateTick()
+        updateTick(at: now)
         store.saveTimeEntry(entry)
 
         if notifyCoordinator {
@@ -216,12 +225,18 @@ public final class TimerManager {
     private func resumeInternal(at now: Date, notifyCoordinator: Bool) {
         guard let entry = activeEntry, isPaused else { return }
 
-        entry.startDate = now
+        // Preserve original `entry.startDate` so historical pre-midnight intervals remain immutable;
+        // append a new open segment for the resumed run instead of resetting `startDate = now`.
+        if let openIdx = entry.segments.lastIndex(where: { $0.endDate == nil }) {
+            entry.segments[openIdx].startDate = now
+        } else {
+            entry.segments.append(TimeEntrySegment(startDate: now, endDate: nil))
+        }
         entry.isPaused = false
         entry.updatedAt = now
 
         self.isPaused = false
-        updateTick()
+        updateTick(at: now)
         startTickTimer()
         store.saveTimeEntry(entry)
         // Notify idle detection so idle readings before this resume are ignored (D-IDLE-01)
@@ -250,8 +265,10 @@ public final class TimerManager {
         stopTickTimer()
 
         if !isPaused {
-            let session = max(0, now.timeIntervalSince(entry.startDate))
+            let segStart = entry.currentSegmentStartDate
+            let session = max(0, now.timeIntervalSince(segStart))
             entry.accumulatedDuration += session
+            closeOpenSegment(on: entry, segStart: segStart, at: now)
         }
 
         entry.endDate = now
@@ -272,6 +289,7 @@ public final class TimerManager {
         self.currentDuration = 0
         self.formattedDuration = "00:00:00"
         self.compactFormattedDuration = "0:00:00"
+        self.lastTickTimestamp = now
         onTimerSessionEnded?()
 
         if notifyCoordinator {
@@ -279,6 +297,15 @@ public final class TimerManager {
         }
 
         return completed
+    }
+
+    private func closeOpenSegment(on entry: TimeEntry, segStart: Date, at now: Date, createFirstIfEmpty: Bool = true) {
+        if let openIdx = entry.segments.lastIndex(where: { $0.endDate == nil }) {
+            let start = entry.segments[openIdx].startDate
+            entry.segments[openIdx].endDate = max(start, now)
+        } else if !entry.segments.isEmpty || createFirstIfEmpty {
+            entry.segments.append(TimeEntrySegment(startDate: segStart, endDate: max(segStart, now)))
+        }
     }
 
     /// Discards the active timer without saving a completed entry (D-08)
@@ -293,6 +320,7 @@ public final class TimerManager {
         self.currentDuration = 0
         self.formattedDuration = "00:00:00"
         self.compactFormattedDuration = "0:00:00"
+        self.lastTickTimestamp = nowProvider()
         onTimerSessionEnded?()
         pomodoroCoordinator?.handleTimerDiscarded(discardedEntry: entry)
     }
@@ -345,12 +373,30 @@ public final class TimerManager {
 
     private func startTickTimer() {
         stopTickTimer()
-        // 1-second cadence on .common RunLoop for battery & CPU efficiency (D-15)
-        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+        // Align repeating tick ~15ms past each exact integer duration transition with minimal tolerance
+        // so displayed seconds increment smoothly (1 -> 2 -> 3...) without boundary rounding skips.
+        let fireDate: Date = {
+            guard let entry = activeEntry else {
+                return Date().addingTimeInterval(1.0)
+            }
+            let now = nowProvider()
+            let current = TimeCalculator.calculateDuration(
+                startDate: entry.currentSegmentStartDate,
+                endDate: entry.endDate,
+                accumulatedDuration: entry.accumulatedDuration,
+                isPaused: isPaused,
+                now: now
+            )
+            let nextWholeDelay = max(0.05, (floor(current) + 1.0) - current)
+            return Date().addingTimeInterval(nextWholeDelay + 0.015)
+        }()
+
+        let timer = Timer(fire: fireDate, interval: 1.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.updateTick()
             }
         }
+        timer.tolerance = 0.005
         RunLoop.main.add(timer, forMode: .common)
         self.tickTimer = timer
     }
@@ -361,6 +407,11 @@ public final class TimerManager {
     }
 
     public func updateTick() {
+        updateTick(at: nowProvider())
+    }
+
+    public func updateTick(at now: Date) {
+        self.lastTickTimestamp = now
         guard let entry = activeEntry else {
             self.currentDuration = 0
             self.formattedDuration = "00:00:00"
@@ -369,11 +420,11 @@ public final class TimerManager {
         }
 
         let duration = TimeCalculator.calculateDuration(
-            startDate: entry.startDate,
+            startDate: entry.currentSegmentStartDate,
             endDate: entry.endDate,
             accumulatedDuration: entry.accumulatedDuration,
             isPaused: isPaused,
-            now: nowProvider()
+            now: now
         )
 
         self.currentDuration = duration

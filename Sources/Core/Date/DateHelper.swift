@@ -92,9 +92,52 @@ public enum DateHelper {
         }
     }
 
+    /// Canonical local calendar reporting day for any entry (`calendar.startOfDay(for: entry.startDate)`),
+    /// matching Toggl Track's rule that the entire entry belongs to its original start date.
+    public static func reportingDay(for entry: TimeEntry, calendar: Calendar = .current) -> Date {
+        calendar.startOfDay(for: entry.startDate)
+    }
+
+    /// Returns completed time entries (`endDate != nil`) deduplicated by `id` and `pomodoroSessionId`.
+    public static func completedEntries(in entries: [TimeEntry]) -> [TimeEntry] {
+        var result: [TimeEntry] = []
+        var seenIds = Set<UUID>()
+        var seenPomodoroIds = Set<UUID>()
+        for entry in entries where entry.endDate != nil {
+            guard seenIds.insert(entry.id).inserted else { continue }
+            if let pomoId = entry.pomodoroSessionId {
+                guard seenPomodoroIds.insert(pomoId).inserted else { continue }
+            }
+            result.append(entry)
+        }
+        return result
+    }
+
+    /// Returns completed entries whose original `startDate` falls on `day` in `calendar`.
+    public static func completedEntries(
+        in entries: [TimeEntry],
+        onDay day: Date,
+        calendar: Calendar = .current
+    ) -> [TimeEntry] {
+        let dayStart = calendar.startOfDay(for: day)
+        return completedEntries(in: entries).filter {
+            reportingDay(for: $0, calendar: calendar) == dayStart
+        }
+    }
+
+    /// Returns total completed tracked duration attributed strictly to `day`'s local calendar date.
+    public static func totalCompletedDuration(
+        in entries: [TimeEntry],
+        onDay day: Date,
+        calendar: Calendar = .current
+    ) -> TimeInterval {
+        completedEntries(in: entries, onDay: day, calendar: calendar)
+            .reduce(0.0) { $0 + $1.effectiveDuration }
+    }
+
     public static func groupEntriesByDay(_ entries: [TimeEntry], calendar: Calendar = .current) -> [DayGroup] {
         let grouped = Dictionary(grouping: entries) { entry in
-            calendar.startOfDay(for: entry.startDate)
+            reportingDay(for: entry, calendar: calendar)
         }
 
         return grouped.map { date, dayEntries in

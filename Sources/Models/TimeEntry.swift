@@ -1,6 +1,23 @@
 import Foundation
 import Observation
 
+/// Represents a single contiguous active tracking interval `[startDate, endDate ?? now]`
+/// within a `TimeEntry`, preserving exact timestamps across pause/resume cycles and midnight boundaries.
+public struct TimeEntrySegment: Codable, Equatable, Sendable {
+    public var startDate: Date
+    public var endDate: Date?
+
+    public init(startDate: Date, endDate: Date? = nil) {
+        self.startDate = startDate
+        self.endDate = endDate
+    }
+
+    public func duration(at now: Date) -> TimeInterval {
+        let end = endDate ?? now
+        return max(0, end.timeIntervalSince(startDate))
+    }
+}
+
 @Observable
 public final class TimeEntry: Identifiable, Codable, Equatable {
     public static func == (lhs: TimeEntry, rhs: TimeEntry) -> Bool {
@@ -15,7 +32,8 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         lhs.tagIds == rhs.tagIds &&
         lhs.isBillable == rhs.isBillable &&
         lhs.isFavorite == rhs.isFavorite &&
-        lhs.pomodoroSessionId == rhs.pomodoroSessionId
+        lhs.pomodoroSessionId == rhs.pomodoroSessionId &&
+        lhs.segments == rhs.segments
     }
     public let id: UUID
     public var entryDescription: String
@@ -31,23 +49,46 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
     public var isBillable: Bool
     public var isFavorite: Bool
     public var pomodoroSessionId: UUID?
+    public var segments: [TimeEntrySegment]
 
     public var isRunning: Bool {
         endDate == nil && !isPaused
     }
 
+    /// Start date of the currently open tracking segment when `segments` are recorded; falls back to `startDate`.
+    public var currentSegmentStartDate: Date {
+        segments.last(where: { $0.endDate == nil })?.startDate ?? startDate
+    }
+
     public var effectiveDuration: TimeInterval {
+        effectiveDuration(at: Date())
+    }
+
+    /// Computes exact effective duration evaluated at an explicit `now` timestamp snapshot.
+    public func effectiveDuration(at now: Date) -> TimeInterval {
         if let endDate = endDate {
             if accumulatedDuration > 0 {
                 return accumulatedDuration
+            } else if !segments.isEmpty {
+                return segments.reduce(0.0) { $0 + $1.duration(at: endDate) }
             } else {
                 return max(0, endDate.timeIntervalSince(startDate))
             }
         } else if isPaused {
             return accumulatedDuration
         } else {
-            return accumulatedDuration + max(0, Date().timeIntervalSince(startDate))
+            return accumulatedDuration + max(0, now.timeIntervalSince(currentSegmentStartDate))
         }
+    }
+
+    /// Resets explicit segments to match a manually edited contiguous range `[start, end]`.
+    public func syncCompletedRange(start: Date, end: Date) {
+        let clampedEnd = max(start, end)
+        self.startDate = start
+        self.endDate = clampedEnd
+        self.accumulatedDuration = clampedEnd.timeIntervalSince(start)
+        self.isPaused = false
+        self.segments = [TimeEntrySegment(startDate: start, endDate: clampedEnd)]
     }
 
     public init(
@@ -64,7 +105,8 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         tagIds: [UUID] = [],
         isBillable: Bool = false,
         isFavorite: Bool = false,
-        pomodoroSessionId: UUID? = nil
+        pomodoroSessionId: UUID? = nil,
+        segments: [TimeEntrySegment] = []
     ) {
         self.id = id
         self.entryDescription = entryDescription
@@ -80,6 +122,7 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         self.isBillable = isBillable
         self.isFavorite = isFavorite
         self.pomodoroSessionId = pomodoroSessionId
+        self.segments = segments
     }
 
     enum CodingKeys: String, CodingKey {
@@ -97,6 +140,7 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         case isBillable
         case isFavorite
         case pomodoroSessionId
+        case segments
     }
 
     public init(from decoder: Decoder) throws {
@@ -115,6 +159,7 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         self.isBillable = try container.decodeIfPresent(Bool.self, forKey: .isBillable) ?? false
         self.isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         self.pomodoroSessionId = try container.decodeIfPresent(UUID.self, forKey: .pomodoroSessionId)
+        self.segments = try container.decodeIfPresent([TimeEntrySegment].self, forKey: .segments) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -133,5 +178,8 @@ public final class TimeEntry: Identifiable, Codable, Equatable {
         try container.encode(isBillable, forKey: .isBillable)
         try container.encode(isFavorite, forKey: .isFavorite)
         try container.encodeIfPresent(pomodoroSessionId, forKey: .pomodoroSessionId)
+        if !segments.isEmpty {
+            try container.encode(segments, forKey: .segments)
+        }
     }
 }

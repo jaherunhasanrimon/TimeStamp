@@ -409,20 +409,31 @@ public final class IdleDetectionManager {
         let taskId = active.taskId
         let tagIds = active.tagIds
         let isBillable = active.isBillable
-        let preCutoffDuration = active.accumulatedDuration + max(0, cutoff.timeIntervalSince(active.startDate))
+        let origStart = active.startDate
+        let trimmedSegments: [TimeEntrySegment] = active.segments.compactMap { seg in
+            guard seg.startDate < cutoff else { return nil }
+            let segEnd = seg.endDate.map { min($0, cutoff) } ?? cutoff
+            guard segEnd > seg.startDate else { return nil }
+            return TimeEntrySegment(startDate: seg.startDate, endDate: segEnd)
+        }
+        let preCutoffDuration = active.effectiveDuration(at: cutoff)
 
         recordDiagnosticLog("ACTION discardIdleTime preCutoff=\(String(format: "%.1fs", preCutoffDuration))")
         timerManager.discard()
         if preCutoffDuration >= 1.0 {
+            let trimmedStart = trimmedSegments.isEmpty
+                ? min(origStart, cutoff.addingTimeInterval(-preCutoffDuration))
+                : origStart
             let trimmed = TimeEntry(
                 entryDescription: activeDesc,
-                startDate: cutoff.addingTimeInterval(-preCutoffDuration),
+                startDate: trimmedStart,
                 endDate: cutoff,
                 accumulatedDuration: preCutoffDuration,
                 projectId: projId,
                 taskId: taskId,
                 tagIds: tagIds,
-                isBillable: isBillable
+                isBillable: isBillable,
+                segments: trimmedSegments
             )
             store.saveTimeEntry(trimmed)
         }
