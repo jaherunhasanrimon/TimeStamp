@@ -20,14 +20,12 @@ public struct CompactTrackerView: View {
     }
 
     private var todayTotalDuration: TimeInterval {
-        let calendar = Calendar.current
-        let today = Date()
-        let completedSum = store.timeEntries
-            .filter { $0.endDate != nil && calendar.isDate($0.startDate, inSameDayAs: today) }
-            .reduce(0.0) { $0 + $1.effectiveDuration }
+        let calendar = store.defaultCalendar
+        let today = store.nowProvider()
+        let completedSum = DateHelper.totalCompletedDuration(in: store.timeEntries, onDay: today, calendar: calendar)
         let activeDuration: TimeInterval = {
             guard let active = timerManager.activeEntry,
-                  calendar.isDate(active.startDate, inSameDayAs: today) else {
+                  DateHelper.reportingDay(for: active, calendar: calendar) == calendar.startOfDay(for: today) else {
                 return 0.0
             }
             return timerManager.currentDuration

@@ -46,7 +46,7 @@ public struct ReportsDailyBarChartView: View {
         var grouped: [String: (day: Date, label: String, projName: String, hex: String, seconds: TimeInterval)] = [:]
         for day in days {
             let dayLabel = df.string(from: day)
-            let dayEntries = entries.filter { calendar.isDate($0.startDate, inSameDayAs: day) }
+            let dayEntries = DateHelper.completedEntries(in: entries, onDay: day, calendar: calendar)
             for entry in dayEntries {
                 let proj = entry.projectId.flatMap { projectMap[$0] }
                 let pName = proj?.name ?? "No Project"

@@ -17,33 +17,26 @@ public struct WeeklyActivityChartView: View {
     public init() {}
 
     private var weeklyData: (items: [DailyProjectActivity], totalDuration: TimeInterval) {
-        var calendar = Calendar.current
+        var calendar = store.defaultCalendar
         calendar.firstWeekday = 2 // Monday start
 
-        let now = Date()
-        let components = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: now)
-        guard let weekStart = calendar.date(from: components) else {
-            return ([], 0)
-        }
+        let weekStart = DateHelper.startOfWeek(for: store.nowProvider(), in: calendar)
 
         let dayFormatter = DateFormatter()
         dayFormatter.dateFormat = "EEE"
+        dayFormatter.timeZone = calendar.timeZone
 
         var activities: [DailyProjectActivity] = []
         var totalSec: TimeInterval = 0
 
-        // Iterate Monday (0) through Sunday (6)
+        // Iterate Monday (0) through Sunday (6) using completed entries attributed to original startDate
         for dayOffset in 0..<7 {
-            guard let dayDate = calendar.date(byAdding: .day, value: dayOffset, to: weekStart),
-                  let nextDay = calendar.date(byAdding: .day, value: 1, to: dayDate) else {
+            guard let dayDate = calendar.date(byAdding: .day, value: dayOffset, to: weekStart) else {
                 continue
             }
 
             let dayName = dayFormatter.string(from: dayDate)
-
-            let dayEntries = store.timeEntries.filter {
-                $0.startDate >= dayDate && $0.startDate < nextDay
-            }
+            let dayEntries = DateHelper.completedEntries(in: store.timeEntries, onDay: dayDate, calendar: calendar)
 
             // Group by projectId
             let grouped = Dictionary(grouping: dayEntries) { $0.projectId }

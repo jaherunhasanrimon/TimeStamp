@@ -2,26 +2,20 @@ import SwiftUI
 
 public struct DailyProgressCardView: View {
     @Environment(PersistenceStore.self) private var store
-    @Environment(TimerManager.self) private var timerManager
     @AppStorage("dailyTargetHours") private var targetHours: Double = 8.0
 
     private let targetPresets: [Double] = [4.0, 6.0, 7.5, 8.0, 9.0, 10.0]
 
     public init() {}
 
+    /// Attributes completed entries strictly to their original `startDate` calendar day,
+    /// excluding unfinished active timers (Toggl-style historical reporting).
     private var todayDuration: TimeInterval {
-        let todayStart = DateHelper.startOfDay(for: Date())
-        let completed = store.timeEntries
-            .filter { $0.startDate >= todayStart && $0.endDate != nil }
-            .reduce(0.0) { $0 + $1.effectiveDuration }
-
-        let active: TimeInterval
-        if let current = timerManager.activeEntry, current.startDate >= todayStart {
-            active = timerManager.currentDuration
-        } else {
-            active = 0
-        }
-        return completed + active
+        DateHelper.totalCompletedDuration(
+            in: store.timeEntries,
+            onDay: store.nowProvider(),
+            calendar: store.defaultCalendar
+        )
     }
 
     private var targetSeconds: TimeInterval {

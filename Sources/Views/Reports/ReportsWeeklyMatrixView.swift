@@ -38,14 +38,15 @@ public struct ReportsWeeklyMatrixView: View {
 
         var buckets: [String: (name: String, client: String?, hex: String, daily: [TimeInterval])] = [:]
 
-        for entry in entries {
+        for entry in DateHelper.completedEntries(in: entries) {
             let proj = entry.projectId.flatMap { projMap[$0] }
             let client = proj?.clientId.flatMap { clientMap[$0]?.name }
             let key = proj?.id.uuidString ?? "no-project"
             let name = proj?.name ?? "No Project"
             let hex = proj?.colorHex ?? "#8E8E93"
+            let entryDay = DateHelper.reportingDay(for: entry, calendar: cal)
 
-            for (idx, day) in days.enumerated() where cal.isDate(entry.startDate, inSameDayAs: day) {
+            for (idx, day) in days.enumerated() where cal.startOfDay(for: day) == entryDay {
                 var arr = buckets[key]?.daily ?? Array(repeating: 0.0, count: 7)
                 arr[idx] += entry.effectiveDuration
                 buckets[key] = (name, client, hex, arr)

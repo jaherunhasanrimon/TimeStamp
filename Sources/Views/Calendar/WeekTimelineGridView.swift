@@ -233,9 +233,7 @@ public struct WeekTimelineGridView: View {
             hourHeight: hourHeight,
             snapMinutes: snapMinutes
         )
-        entry.startDate = moved.start
-        entry.endDate = moved.end
-        entry.accumulatedDuration = moved.end.timeIntervalSince(moved.start)
+        entry.syncCompletedRange(start: moved.start, end: moved.end)
         entry.updatedAt = Date()
         store.saveTimeEntry(entry)
     }
@@ -250,9 +248,7 @@ public struct WeekTimelineGridView: View {
             hourHeight: hourHeight,
             snapMinutes: snapMinutes
         )
-        entry.startDate = resized.start
-        entry.endDate = resized.end
-        entry.accumulatedDuration = resized.end.timeIntervalSince(resized.start)
+        entry.syncCompletedRange(start: resized.start, end: resized.end)
         entry.updatedAt = Date()
         store.saveTimeEntry(entry)
     }

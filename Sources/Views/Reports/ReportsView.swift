@@ -95,8 +95,7 @@ public struct ReportsView: View {
         let range = resolvedDateRange
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        return store.timeEntries.filter { entry in
-            guard entry.endDate != nil else { return false }
+        return DateHelper.completedEntries(in: store.timeEntries).filter { entry in
             guard entry.startDate >= range.start && entry.startDate <= range.end else { return false }
 
             if let projFilter = selectedProjectId, entry.projectId != projFilter {
