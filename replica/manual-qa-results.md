@@ -30,6 +30,7 @@
 | 16 | Application restart and data persistence | **NOT TESTED** | — |
 | 17 | Compact Tracker & Full Workspace `NSWindow` sizing & zero side margins (`BUG-10`) | **PASS (Bounds & Visual)** | **Verified 2026-11-30 on live `TimeStamp.app` release build:** Compact launch resized inherited `800×867` window to **`460×720`** with zero outer margins; Full Workspace opened at **`1080×740`** with non-wrapping toolbar; Compact return preserved **`460×720`**; Light (`460×720`), `560×720` resize & Compact Calendar renders clean; **`181/181`** tests (`WindowLayoutTests` 20 live `NSWindow` toggles) pass. *(Interactive pointer click/drag-edge verification still welcome in live session.)* |
 | 18 | Centered `Workspace` header (Compact & Full) & clean project-free Goal Cards | **PASS (Bounds, OCR & Live App Visuals)** | **Verified 2026-12-01 on live `TimeStamp.app` release build:** Centered `Workspace` header renders horizontally centered inside existing macOS titlebar across BOTH Compact Tracker (`390pt`, `448×866`, `460×720`) and Full Workspace (`800pt`, `1080×740`) in Dark/Light/System themes; Goal rows omit project/client labels while preserving project matching (`1h 5m`, `27m`), `🔥 3` streaks, priority order & `COMPLETED`/`KEEP GOING` states; **`183/183`** tests pass (`0.665s`). |
+| 19 | Goal Analytics Interactive Multi-Series Line Chart (`GoalStatisticsView`) | **PASS (Core, Visual & Live App Launch; Interactive Mouse Hover Pending User Session)** | **Verified 2026-12-02:** **`190/190`** automated tests pass (`0.681s`) covering 1-project, 3-project, unassigned `"No Project"`, zero days, midnight/timezone splits, Pomodoro dedup, filters & restart persistence; Debug & Release `TimeStamp.app` built & launched (`PID 23454`); inspected Dark/Light renders on real `timestamp_store.json` (`EngVocaForUse`, `DS` omitting unused projects) + multi-project crosshair/tooltip captures (`goal_chart_tooltip_pinned_*.png`). *(Physical mouse hover/click inside live Statistics sheet welcome in interactive desktop session.)* |
 
 ---
 
@@ -142,3 +143,59 @@ All **138/138 tests in 25 suites** pass (including 10 dedicated idle scenarios c
   - `replica/output/screenshots/compact_clean_goals_dark.png` (`448×866` Dark/System restored), `compact_header_dark_390.png` (`390×720` min width Dark), & `compact_clean_goals_light.png` (`460×720` Light): existing Compact layout unchanged, centered `"Workspace"` cleanly positioned inside titlebar beside traffic lights, unobstructed full goal titles (`Eng Voca For Use 35 Minutes` showing `1h 5m / At least 35m (Daily)`, `🔥 3`, `COMPLETED`).
   - `replica/output/screenshots/workspace_header_dark_1080.png` (`1080×740` Dark), `workspace_header_dark_800.png` (`800×632` Dark resized), & `workspace_header_light_1080.png` (`1080×740` Light): `"Workspace"` centered in top header, clean alignment with traffic lights and sidebar toggle, clean project-free Goal rows.
 - **Production Data Invariance:** Backup saved to `~/Library/Application Support/TimeStamp/backups/pre_workspace_header_ui_20261201_194121.json`; `timestamp_store.json` verified untouched (`SHA-256: 217d9e81801a802c78f13934fcdf5e3cc4af2b9989845153cda11f645493f397`).
+
+---
+
+### Test 19 — Interactive Multi-Series Goal Daily Investment Line Chart (2026-12-02)
+
+**Scope:** Upgrade Goal Statistics & Streaks view with an interactive, read-only Swift Charts multi-series line chart visualizing daily tracked duration per associated project using existing `Project.colorHex` colors cleanly.  
+**Status:** **VERIFIED (`190/190` Automated Tests + Debug/Release Builds + Real-DB & Multi-Project Visuals)**
+
+- **Automated Verification (`./scripts/run-qa-tests.sh`):** **190/190 tests across 30 suites passed** (`0.681s`, exit code `0`), including 7 comprehensive tests in `Tests/GoalInvestmentChartTests.swift` verifying single-project, multi-project (3 series + empty-project omission), unassigned `"No Project"`, same-day summation, zero-investment days, exact tooltip duration formatting, interactive legend filtering & nearest-bucket lookup, `7D`/`30D`/`90D`/`All Time` switching, midnight crossing, timezone separation, active timer contribution, Pomodoro deduplication, disk restart & custom color persistence, Dark/Light `GoalStatisticsView` snapshots, and zero alteration to existing streaks/progress/priority.
+- **Visual Captures Inspected:**
+  - Real production DB `GoalStatisticsView`: `goal_stats_prod_vocab_dark.png`, `goal_stats_prod_vocab_light.png`, `goal_stats_prod_academic_dark.png` (confirming exact green `#30D158`, hero summary -> `DAILY TIME INVESTMENT` -> current progress placement, zero artificial series for empty projects).
+  - Multi-project & interactive hover tooltip/crosshair + pinned day entries drawer: `goal_stats_multiproject_dark.png`, `goal_stats_multiproject_light.png`, `goal_chart_tooltip_pinned_dark.png`, `goal_chart_tooltip_pinned_light.png`.
+- **Production Data Safety:** Backup saved to `~/Library/Application Support/TimeStamp/backups/pre_goal_linechart_20261202_115346.json` before release testing (`TimeStamp.app` running cleanly, `PID 23454`).
+
+---
+
+### Test 20 — Toggl-Style Midnight Date Attribution & Unfinished Timer Reporting (`BUG-11`, 2026-12-04)
+
+**Scope:** Unify date attribution (`startDate` local calendar day) and completed-only historical reporting across Goal Statistics & Streaks, Daily Time Investment Graph, Dashboard Today's Progress, Dashboard Weekly Activity, Timer & Entries History, and Reports.  
+**Status:** **VERIFIED (`195/195` Automated Tests + Debug/Release Builds + Signed Live `TimeStamp.app` Launch)**
+
+- **Automated Verification (`./scripts/run-qa-tests.sh`):** **195/195 tests across 30 suites passed** (`47.968s`, exit code `0`), including new fixed-clock scenarios `15a`–`15d` in `Tests/GoalInvestmentChartTests.swift` and `testDashboardCanonicalStartDateAttributionAndRunningExclusion` in `Tests/DashboardTests.swift`:
+  - `15a`: `Dec 3 11:45 PM -> Dec 4 12:20 AM` (`35m`): timer runs uninterrupted across midnight without splitting or creating a Dec 4 entry; excluded from Goal Investment Graph, Dashboard, History, and closed Goal records while running; attributes 100% (`35m`) to Dec 3 and `0m` to Dec 4 across ALL components once stopped.
+  - `15b`: Paused before midnight (`10m`), resumed after midnight (`25m`), stopped -> preserves original `startDate` (`Dec 3 23:45`), records `segments` (`35m`), and attributes all `35m` strictly to Dec 3 (`0m` on Dec 4).
+  - `15c`: Cross-midnight idle detection (`Keep` and `Discard`) preserves Dec 3 `startDate` attribution without Dec 4 leakage.
+  - `15d`: Multi-project colors & series, `7D`/`30D`/`90D`/`All Time` filters, cold disk restart + `restoreActiveSession()` across midnight, zero duplicates, Light/Dark `GoalStatisticsView` rendering, and monotonic `1s` tick precision (`0:35:01`..`0:35:06`).
+- **Release Packaging & Production Data Safety:** Backed up `timestamp_store.json` to `~/Library/Application Support/TimeStamp/backups/pre_toggl_attribution_20261204_010126.json`; re-signed `TimeStamp.app` (`codesign --verify --deep --strict` valid) and launched live (`PID 26091`) with production `timestamp_store.json` SHA-256 (`e0a173fcae0704c06bbbcef9d9a47a3b66ad246e0155ee7a4f6c881a09a40a16`) unchanged.
+- **Remaining Manual Desktop QA:** Interactive human run across real local midnight (`11:45 PM -> 12:20 AM`) verifying Goal Investment Graph, Dashboard, and Entries History update identically after stopping the timer.
+
+---
+
+### Test 21 — Toggl-Style Grouped Time Entries (`EntryGroupingHelper` & `EntriesListView`, 2026-12-04)
+
+**Scope:** Group same-day entries matching description and stable `projectId` into clean expandable/collapsible Toggl-style rows across Compact Tracker and Full Workspace without merging DB records or altering totals.  
+**Status:** **VERIFIED (`201/201` Automated Tests + Debug/Release Builds + Signed Live `TimeStamp.app` Launch)**
+
+- **Automated Verification (`./scripts/run-qa-tests.sh`):** **201/201 tests across 31 suites passed** (`1.245s`, exit code `0`), including 6 comprehensive tests in `Tests/GroupedEntriesTests.swift` covering:
+  - 2 entries (`Unit 7` `6m + 23m = 29m`) and 4+ entries collapsing cleanly; distinct descriptions, distinct `projectId`s (even with identical project names), empty/whitespace-only descriptions, and distinct dates (including midnight-crossing `startDate` attribution) handled accurately.
+  - Collapsed Compact Dark (`ImageRenderer` + Vision OCR confirming `Unit 7`, `ML`, `00:29:00`, `Paper reading`, `00:22:42`, hidden individual `00:06:00`/`00:23:00`) and expanded Light (`00:23:00`, `00:06:00`, `#exam`, `#deep`) plus `CompactTrackerView` / Workspace `NSHostingView` layout parity.
+  - Preserved non-merged DB records (`store.timeEntries.count`), individual edit/delete/undo (with stable group ID across deletions), search & filter propagation (`#tag` / `Billable Only`), and exact total consistency (`3102s`).
+- **Release Packaging & Production Data Safety:** Rebuilt & signed `TimeStamp.app` (`codesign --verify --deep --strict` valid, `PID 35643`) with production `timestamp_store.json` unchanged (`SHA-256: 40736aa3f24de5d71a9caa217dda31457514eec724adfc38e4846b780bd7a560`).
+- **Remaining Manual Desktop QA:** Interactive macOS click verification expanding/collapsing grouped rows and editing an expanded child entry inside `TimeStamp.app`.
+
+---
+
+### Test 22 — Group-Level Description Editing (`PersistenceStore`, `EntryEditSheet` & `EntriesListView`, 2026-12-04)
+
+**Scope:** Enable adding or editing a shared description directly on a collapsed or expanded grouped entry row (`+ Add description` pill or clickable description text / context menu), atomically updating all constituent `TimeEntry` records via `PersistenceStore.updateGroupDescription(entryIds:newDescription:)` while preserving timestamps, durations, projects, tasks, tags, billable status, and expanded group state.  
+**Status:** **VERIFIED (`202/202` Automated Tests + Debug/Release Builds + Signed Live `TimeStamp.app` Launch)**
+
+- **Automated Verification (`./scripts/run-qa-tests.sh`):** **202/202 tests across 31 suites passed** (`0.945s`, exit code `0`), including updated test `"11-12. Group-level add/edit description updates all records atomically, preserves metadata & survives restart; individual description edit regroups cleanly"` in `Tests/GroupedEntriesTests.swift`:
+  - Compact Dark & Light `ImageRenderer` + Vision OCR confirmed empty grouped rows display **only** `+ Add description` (`Add description` + `00:29:00`) and completely hide `(No description)`, while renamed groups display only the actual description (`Machine Learning Practice`) without `+ Add description` or `(No description)`.
+  - `EntryEditSheet(.editGroupDescription(...))` rendered in both Dark & Light modes with Vision OCR confirming `"Add Group Description"`, `"2 entries"`, `"00:29:00"`, and `"Edit Group Description"`.
+  - Verified group description addition (`"Machine Learning Practice"`) and update across all underlying `TimeEntry` records without merging DB rows, preserving all individual `startDate`/`endDate`/`effectiveDuration`/`projectId`/`taskId`/`tagIds`/`isBillable` values, cold `PersistenceStore` reload durability, read-only directory (`0o555`) disk-save rollback, and automatic regrouping when an individual child entry's description diverges.
+- **Release Packaging & Production Data Safety:** Rebuilt Debug (`0.20s`) & Release (`44.96s`), signed `TimeStamp.app` (`codesign --verify --deep --strict` valid), and relaunched live (`PID 40172`) with production `timestamp_store.json` unchanged (`SHA-256: 4bf9e393edf580b7387d88d80b3fa7863f0203540cd47a67ab498ea08536421a`).
+- **Remaining Manual Desktop QA:** Interactive macOS click test opening the group description editor from a grouped row and saving in `TimeStamp.app`.

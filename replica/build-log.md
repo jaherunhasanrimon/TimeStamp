@@ -292,3 +292,105 @@ Switching from Full Workspace (`800×867`) to Compact Tracker left the outer `NS
   - Compact Tracker Dark (`448×866`, `compact_clean_goals_dark.png`), Compact Min-Width Dark (`390×720`, `compact_header_dark_390.png`), & Compact Light (`460×720`, `compact_clean_goals_light.png`): centered `"Workspace"` inside titlebar cleanly separated from traffic lights, full goal titles (`Eng Voca For Use 35 Minutes`, `Academic Deep 3 Hourse`, etc.) alongside `🔥 3` and `COMPLETED`/`KEEP GOING`.
   - Full Workspace Dark (`1080×740`, `workspace_header_dark_1080.png`), Resized Dark (`800×632`, `workspace_header_dark_800.png`), & Full Light (`1080×740`, `workspace_header_light_1080.png`): centered `"Workspace"` aligned cleanly with traffic lights & clean project-free Goal cards.
 - **Production Data Safety:** Backup created at `~/Library/Application Support/TimeStamp/backups/pre_workspace_header_ui_20261201_194121.json`; `timestamp_store.json` verified identical (`SHA-256: 217d9e81801a802c78f13934fcdf5e3cc4af2b9989845153cda11f645493f397`), and user window/theme preferences restored cleanly (`isFullWorkspace = 0`, `appTheme = system`, `448×866` / `1264×858`).
+
+---
+
+## 2026-12-02 — Interactive Multi-Series Goal Daily Investment Line Chart
+
+### Feature Overview
+Upgraded the Goal Statistics & Streaks sheet with a read-only, interactive multi-series Swift Charts line graph visualizing day-by-day time invested across each qualifying project associated with a goal (positioned directly below the Goal Statistics & Streaks hero summary card and above Current Period Progress).
+
+### Architecture & Code Changes
+- **`Sources/Core/Goals/GoalInvestmentCalculator.swift`** *(new)*
+  - Added pure read-only analytics engine supporting `GoalInvestmentRange` (`Last 7 Days` default, `Last 30 Days`, `Last 90 Days`, `All Time`), `GoalInvestmentSeries`, `GoalInvestmentPoint`, `GoalInvestmentDaySummary`, and `GoalInvestmentSnapshot`.
+  - Reuses `GoalProgressCalculator.entryMatchesCriteria` and cadence weekday filtering cleanly; groups qualifying entries by `projectId` (or single `"No Project"` `#8E8E93` series for unassigned goals), never generating artificial zero series or showing projects with zero time in the selected range.
+  - Reuses exact `Project.colorHex` (`Color(hex:)`) as the single source of truth across lines, point markers, legend pills, and tooltips.
+  - Splits midnight-crossing entries and active timers proportionally across local calendar days, deduplicates by `entry.id` and `pomodoroSessionId`, represents zero-investment days explicitly (`0s`), computes `TOTAL INVESTMENT`, `DAILY AVERAGE` (including zero days), and half-window `TREND` (`Improving`/`Declining`/`Stable`), and keeps full underlying `dailySummaries` when long All-Time spans use weekly chart buckets.
+- **`Sources/Views/Goals/GoalInvestmentChartCardView.swift`** *(new)*
+  - Implemented native Swift Charts multi-series `LineMark` + circular `PointMark` visualization with monotone curves, dynamic minute/hour Y-axis ticks, adaptive calendar X-axis labels, and horizontal gridlines.
+  - Added segmented Date-Range picker (`Last 7 Days` / `Last 30 Days` / `Last 90 Days` / `All Time`), 3 metric summary cards (`TOTAL INVESTMENT`, `DAILY AVERAGE`, `TREND`), interactive multi-select project filter legend, live `.onContinuousHover` crosshair (`RuleMark`) + point halo highlight + floating date tooltip with exact recorded durations, and click-to-pin selected day entry details drawer (`Clear` button).
+- **`Sources/Views/Goals/GoalStatisticsView.swift` & `Sources/Models/PersistenceStore.swift`**
+  - Embedded `GoalInvestmentChartCardView(goal: goal).id(goal.id)` strictly below `heroSummaryCard` and above `currentPeriodCard` inside the existing scrollable `GoalStatisticsView` (`630×720`), leaving all existing summary/streak/progress/history cards and `archiveGoal` intact.
+  - Added read-only `PersistenceStore.investmentSnapshot(...)` delegation helper.
+- **`Tests/GoalInvestmentChartTests.swift`** *(new)*
+  - Added 7 comprehensive `@Test` suites covering all 14+ test scenarios: single-project exact color, multi-project 3-line & unused-project omission, unassigned `"No Project"` goal, multiple entries per day, zero-investment days, exact tooltip precision formatting, legend solo/compare filtering, all 4 date ranges + All Time >120d weekly buckets with daily preservation, midnight crossing, timezone shifts (`Asia/Tokyo` vs `America/Los_Angeles`), live active timer inclusion, Pomodoro `pomodoroSessionId` deduplication, disk restart + custom color persistence, Dark/Light `GoalStatisticsView` `ImageRenderer` snapshots, and zero mutation to streak/progress/priority state.
+
+### Verification
+- **Automated QA Suite:** `./scripts/run-qa-tests.sh` -> **190/190 tests across 30 suites passed** (`0.681s`, zero compiler warnings, exit code `0`).
+- **Debug & Release Builds + Signing:** `swift build` (`0.19s`) and `swift build -c release` (`43.04s`, exit code `0`) succeeded -> deployed to signed `TimeStamp.app` (`codesign --verify --deep --strict`: valid on disk / satisfies Designated Requirement) and launched (`PID 23454`).
+- **Real DB & Visual Captures Inspected:**
+  - Production DB renders (`Eng Voca For Use 35 Minutes` Dark & Light: `goal_stats_prod_vocab_dark.png`, `goal_stats_prod_vocab_light.png`; `Academic Deep 3 Hourse` showing only `DS` `#30D158` Dark: `goal_stats_prod_academic_dark.png`).
+  - Multi-project 3-series renders (`EngVocaForUse` `#30D158`, `IELTS Listening` `#FF453A`, `English Grammar` `#5C3BFE`: `goal_stats_multiproject_dark.png`, `goal_stats_multiproject_light.png`) plus crosshair & floating tooltip (`December 1, 2026`, exact durations + pinned entry drawer) in Dark & Light (`goal_chart_tooltip_pinned_dark.png`, `goal_chart_tooltip_pinned_light.png`).
+- **Production Data Safety:** Pre-change backup created at `~/Library/Application Support/TimeStamp/backups/pre_goal_linechart_20261202_115346.json` (`SHA-256: fbc3068fb6cdd14fae16876baf3071b26c5f43545ab84292420c3bac74607fa3`).
+
+---
+
+## 2026-12-04 — Canonical Start-Date Midnight Attribution & Completed-Only Historical Analytics (`BUG-11`)
+
+### Root Causes Identified
+1. **Pause/Resume `startDate` Mutation:** `TimerManager.resumeInternal(at:)` previously overwrote `entry.startDate = now` while leaving prior duration in `accumulatedDuration`, with no `[TimeEntrySegment]` records.
+2. **Inconsistent Midnight & Running-Timer Attribution:** `GoalInvestmentCalculator` previously split cross-midnight entries and blended provisional active duration with saved history, while `WeeklyActivityChartView` lacked `endDate != nil` filtering, `DailyProgressCardView` included unfinished running timers, and `GoalStreakManager.reconcileRecords` lacked an `isOpen` check before passing `activeEntry`.
+
+### Code & Aggregation Changes
+- **`Sources/Core/Date/DateHelper.swift`**
+  - Added shared canonical reporting helpers (`reportingDay(for:calendar:)`, `completedEntries(in:)`, `completedEntries(in:onDay:calendar:)`, `totalCompletedDuration(in:onDay:calendar:)`) attributing 100% of every completed entry to its original `startDate` calendar day with duplicate ID / `pomodoroSessionId` protection.
+- **`Sources/Models/TimeEntry.swift`, `Sources/Core/Timer/TimerManager.swift`, `Sources/Core/System/IdleDetectionManager.swift`, `Sources/Views/Entries/EntryEditSheet.swift`, `Sources/Views/Calendar/DayTimelineGridView.swift`, & `Sources/Views/Calendar/WeekTimelineGridView.swift`**
+  - Added backward-compatible `TimeEntrySegment` + `segments` tracking (`currentSegmentStartDate`, `effectiveDuration(at:)`, `syncCompletedRange(start:end:)`) preserving original `entry.startDate` across pause/resume and idle trim cycles, plus phase-aligned 1s ticks and shared `lastTickTimestamp`.
+- **`Sources/Core/Goals/GoalInvestmentCalculator.swift`, `Sources/Views/Goals/GoalInvestmentChartCardView.swift`, `Sources/Models/PersistenceStore.swift`, & `Sources/Core/Goals/GoalStreakManager.swift`**
+  - Updated `GoalInvestmentCalculator` (`buildPersistedBase` + `buildSnapshot(from:)`) to aggregate strictly completed entries (`DateHelper.completedEntries`) attributed 100% to `entry.startDate`, exclude unfinished running timers by default (`includeLiveTimer = false`), keep floor formatting (`.rounded(.down)`), and compute Total Investment, Daily Average, Trend, and tooltips purely from saved entries (refreshing immediately on Stop via `PersistedInvestmentMemoizer`).
+  - Guarded `GoalStreakManager.reconcileRecords` with `isOpen` so closed historical periods never include active running entries across midnight.
+- **`Sources/Views/Dashboard/DailyProgressCardView.swift`, `Sources/Views/Dashboard/WeeklyActivityChartView.swift`, `Sources/Views/Entries/EntriesListView.swift`, `Sources/Views/Tracker/CompactTrackerView.swift`, `Sources/Views/Reports/ReportsView.swift`, `Sources/Views/Reports/ReportsDailyBarChartView.swift`, & `Sources/Views/Reports/ReportsWeeklyMatrixView.swift`**
+  - Unified all analytics, Dashboard Today's Progress / Weekly Activity, Timer & Entries history, and Reports views onto `DateHelper`'s single completed-entry / original `startDate` attribution pipeline.
+- **`Tests/GoalInvestmentChartTests.swift`, `Tests/DashboardTests.swift`, `Tests/DateHelperTests.swift`, `Tests/GoalEngineTests.swift`, `Tests/GoalsAndStorageRepairTests.swift`, & `Tests/WindowLayoutTests.swift`**
+  - Added deterministic fixed-clock tests `15a`–`15d` and `testDashboardCanonicalStartDateAttributionAndRunningExclusion` covering all 13 Toggl-style midnight/restart/idle/multi-project/consistency scenarios.
+
+### Verification
+- **Automated QA Suite:** `./scripts/run-qa-tests.sh` -> **195/195 tests across 30 suites passed** (`47.968s`, exit code `0`).
+- **Debug & Release Builds + Signing:** `swift build` (`0.19s`) and `swift build -c release` (`42.14s`, exit code `0`) -> copied & codesigned `TimeStamp.app` (`codesign --verify --deep --strict`: valid) -> launched cleanly (`PID 26091`).
+- **Production Data Safety:** Backup stored at `~/Library/Application Support/TimeStamp/backups/pre_toggl_attribution_20261204_010126.json`; `timestamp_store.json` verified untouched (`SHA-256: e0a173fcae0704c06bbbcef9d9a47a3b66ad246e0155ee7a4f6c881a09a40a16`).
+
+---
+
+## 2026-12-04 — Toggl Track-Style Grouped Time Entries
+
+### Feature Overview
+Implemented clean Toggl Track-style same-day time-entry grouping across both Compact Tracker and Full Workspace (`EntriesListView`), collapsing entries that share calendar reporting day, normalized description, and stable `projectId` into expandable count-badged rows while keeping every individual `TimeEntry` record untouched in storage.
+
+### Code Changes
+- **`Sources/Core/Date/EntryGroupingHelper.swift`**
+  - Added `EntryGroupingMode` (`.projectAndDescription` for Toggl list grouping by `DateHelper.reportingDay`, trimmed description, and stable `projectId`; `.exactAttributes` retained for backward-compatible `groupSimilar`).
+  - Added `date`, `normalizedDescription`, `uniqueTagIds`, `uniqueTaskIds`, `billableEntryCount`, `hasMixedBillableStatus`, and `hasAnyFavorite` metadata helpers on `GroupedEntryItem`, plus stable group IDs independent of child entry IDs so deletions/edits inside an expanded group keep expansion intact.
+- **`Sources/Views/Entries/EntriesListView.swift`**
+  - Changed `@AppStorage("groupSimilarEntries")` default from `false` to `true`, synced `dayGroups` to `store.defaultCalendar`, exposed pure `filterCompletedEntries(...)` pipeline, and replaced legacy `groupedEntryRow` with `GroupedEntryHeaderRow` + indented child accent rail showing count badge (`2`), project/client/task/tag distinctions, billable/mixed-billable indicator (`$` / `$ 1/2`), summed duration, hover Play trigger, and full child `TimeEntryRowView` editing/deletion/undo when expanded.
+- **`Tests/GroupedEntriesTests.swift`** *(new)*
+  - Added 6 comprehensive `@Test` cases covering all 12 scenarios (2 & 4+ grouped entries, differing descriptions, distinct project UUIDs with shared names, empty/whitespace descriptions, cross-day & midnight `startDate` grouping, collapsed/expanded Light & Dark Vision OCR verification, individual edit/delete/undo stability, search & filter accuracy, and zero duplicate calculations).
+
+### Verification
+- **Automated QA Suite:** `./scripts/run-qa-tests.sh` -> **201/201 tests across 31 suites passed** (`1.245s`, exit code `0`).
+- **Debug & Release Builds + Signing:** `swift build` (`0.21s`) and `swift build -c release` (`46.48s`, exit code `0`) -> copied & codesigned `TimeStamp.app` (`codesign --verify --deep --strict`: valid) -> launched cleanly (`PID 35643`).
+- **Production Data Safety:** `timestamp_store.json` verified untouched (`SHA-256: 40736aa3f24de5d71a9caa217dda31457514eec724adfc38e4846b780bd7a560`).
+
+---
+
+## 2026-12-04 — Group-Level Description Editing
+
+### Feature Overview
+Implemented group-level description creation and editing for Toggl-style grouped time entries using the existing `EntryEditSheet` editor, atomically persisting description updates across all constituent `TimeEntry` records without merging database rows or disturbing timestamps, projects, tasks, tags, or billable attributes.
+
+### Code Changes
+- **`Sources/Models/PersistenceStore.swift`**
+  - Extracted `writeSnapshotToDisk() throws` from `save()` and added `@discardableResult public func updateGroupDescription(entryIds: [UUID], newDescription: String) -> Bool` to trim and update `entryDescription` + `updatedAt` across all matching records atomically, rolling back in-memory mutations if disk persistence fails.
+- **`Sources/Core/Date/EntryGroupingHelper.swift`**
+  - Added `public static func groupIdentifier(reportingDay: Date, projectId: UUID?, description: String) -> String` and reused it inside `EntryGroupingHelper.group(...)` for deterministic group key construction.
+- **`Sources/Views/Entries/EntryEditSheet.swift`**
+  - Added `EntryEditMode.editGroupDescription(GroupedEntryItem)`, optional `onGroupDescriptionSaved` callback, auto-focused `Description` input (`@FocusState`), mode-specific headers/save titles (`"Add Group Description"` / `"Edit Group Description"` / `"Save Description"`), read-only group summary card (`count entries`, project, total duration, metadata preservation note), and `.editGroupDescription` persistence handling.
+- **`Sources/Views/Entries/EntriesListView.swift`**
+  - Added `@State public var selectedGroupForDescriptionEdit: GroupedEntryItem?` sheet presentation (preserving `expandedGroupIds` across renames via `EntryGroupingHelper.groupIdentifier(...)`), clickable `+ Add description` pill (without duplicate `(No description)` text when empty) / existing description button with hover pencil affordance in `GroupedEntryHeaderRow`, and context-menu actions (`Add description...` / `Edit group description...`).
+- **`Tests/GroupedEntriesTests.swift` & `Tests/WindowLayoutTests.swift`**
+  - Added test `"11-12. Group-level add/edit description updates all records atomically, preserves metadata & survives restart; individual description edit regroups cleanly"` covering Dark/Light empty group rendering (verifying `+ Add description` present and `(No description)` hidden), non-empty description rendering (no `+ Add description` or `(No description)`), Dark/Light `EntryEditSheet(.editGroupDescription)` OCR, atomic multi-entry add/edit + metadata preservation, cold store reload, read-only disk failure rollback, and single-child regrouping.
+  - Updated `extractRenderedText(from:)` in `Tests/GroupedEntriesTests.swift` and `Tests/WindowLayoutTests.swift` to use `.fast` recognition + CoreML CPU `MLComputeDevice` (`renderer.scale = 2.0` Retina rendering) so Vision OCR runs deterministically without blocking on `ANECompilerService`.
+
+### Verification
+- **Automated QA Suite:** `./scripts/run-qa-tests.sh` -> **202/202 tests across 31 suites passed** (`0.945s`, exit code `0`).
+- **Debug & Release Builds + Signing:** `swift build` (`0.20s`) and `swift build -c release` (`44.96s`, exit code `0`) -> copied & codesigned `TimeStamp.app` (`codesign --verify --deep --strict`: valid) -> launched cleanly (`PID 40172`).
+- **Production Data Safety:** `timestamp_store.json` verified untouched (`SHA-256: 4bf9e393edf580b7387d88d80b3fa7863f0203540cd47a67ab498ea08536421a`).
